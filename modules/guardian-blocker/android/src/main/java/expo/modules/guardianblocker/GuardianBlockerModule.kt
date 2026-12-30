@@ -1,0 +1,187 @@
+package expo.modules.guardianblocker
+
+import android.app.AppOpsManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import expo.modules.kotlin.exception.Exceptions
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+
+class GuardianBlockerModule : Module() {
+  private val context: Context
+    get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+
+  override fun definition() = ModuleDefinition {
+    Name("GuardianBlocker")
+
+    Function("syncConfig") {
+      blockedPackages: List<String>,
+      blockedUrls: List<String>,
+      blockUnmappedBrowsers: Boolean,
+      strictMode: Boolean,
+      frictionMode: String,
+      unlockSentence: String,
+      focusEndEpochMs: Double ->
+      GuardianStateStore.syncConfig(
+        context = context,
+        packages = blockedPackages,
+        urls = blockedUrls,
+        blockUnmapped = blockUnmappedBrowsers,
+        strict = strictMode,
+        mode = frictionMode,
+        sentence = unlockSentence,
+        focusEndMs = focusEndEpochMs.toLong()
+      )
+    }
+
+    AsyncFunction("getInstalledApps") {
+      val pm = context.packageManager
+      val launchIntent = Intent(Intent.ACTION_MAIN, null).apply {
+        addCategory(Intent.CATEGORY_LAUNCHER)
+      }
+      val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.queryIntentActivities(
+          launchIntent,
+          PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong())
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(launchIntent, 0)
+      }
+
+      val seen = HashSet<String>()
+      val apps = ArrayList<Map<String, String>>()
+      for (info in resolved) {
+        val pkg = info.activityInfo?.packageName ?: continue
+        if (pkg == context.packageName || !seen.add(pkg)) continue
+        val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+        apps.add(
+          mapOf(
+            "label" to label,
+            "packageName" to pkg
+          )
+        )
+      }
+      apps.sortBy { it["label"]?.lowercase() }
+      apps
+    }
+
+    Function("getPermissionStatuses") {
+      mapOf(
+        "accessibility" to isAccessibilityEnabled(),
+        "overlay" to Settings.canDrawOverlays(context),
+        "usageStats" to isUsageStatsGranted(),
+        "batteryUnrestricted" to isBatteryUnrestricted()
+      )
+    }
+
+    Function("openPermissionSettings") { type: String ->
+      openSettingsForType(type)
+    }
+
+    Function("getInterceptCountToday") {
+      GuardianStateStore.getInterceptCountToday(context)
+    }
+
+    Function("getInterceptEventsToday") {
+      GuardianStateStore.getInterceptEventsToday(context)
+    }
+  }
+
+  private fun isAccessibilityEnabled(): Boolean {
+    val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+    val expectedClass = GuardianAccessibilityService::class.java.name
+    val enabledFromManager = am?.getEnabledAccessibilityServiceList(
+      android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+    )?.any {
+      val serviceInfo = it.resolveInfo?.serviceInfo
+      serviceInfo?.packageName == context.packageName && serviceInfo.name == expectedClass
+    } ?: false
+    if (enabledFromManager) return true
+
+    val enabledServices = Settings.Secure.getString(
+      context.contentResolver,
+      Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    ) ?: return false
+
+    val fullComponent = ComponentName(context.packageName, expectedClass).flattenToString()
+    val shortComponent = ComponentName(
+      context.packageName,
+      ".${GuardianAccessibilityService::class.java.simpleName}"
+    ).flattenToString()
+
+    return enabledServices.split(':').any {
+      it.equals(fullComponent, ignoreCase = true) || it.equals(shortComponent, ignoreCase = true)
+    }
+  }
+
+  private fun isUsageStatsGranted(): Boolean {
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      appOps.unsafeCheckOpNoThrow(
+        AppOpsManager.OPSTR_GET_USAGE_STATS,
+        Process.myUid(),
+        context.packageName
+      )
+    } else {
+      @Suppress("DEPRECATION")
+      appOps.checkOpNoThrow(
+        AppOpsManager.OPSTR_GET_USAGE_STATS,
+        Process.myUid(),
+        context.packageName
+      )
+    }
+    return mode == AppOpsManager.MODE_ALLOWED
+  }
+
+  private fun isBatteryUnrestricted(): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+  }
+
+  private fun openSettingsForType(type: String): Boolean {
+    val pkgUri = Uri.parse("package:${context.packageName}")
+    val intent: Intent = when (type) {
+      "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+      "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri)
+      "usageStats" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, pkgUri)
+      "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
+      "appInfo" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+      "samsungBattery" -> Intent().apply {
+        component = ComponentName(
+          "com.samsung.android.lool",
+          "com.samsung.android.sm.battery.ui.BatteryActivity"
+        )
+      }
+      else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+    }
+
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return try {
+      context.startActivity(intent)
+      true
+    } catch (_: Exception) {
+      // Fallback for OEMs that reject package URI on Usage Access or Samsung-specific intents
+      val fallback = when (type) {
+        "usageStats" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+        "battery", "samsungBattery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+      }
+      fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      try {
+        context.startActivity(fallback)
+        true
+      } catch (_: Exception) {
+        false
+      }
+    }
+  }
+}
