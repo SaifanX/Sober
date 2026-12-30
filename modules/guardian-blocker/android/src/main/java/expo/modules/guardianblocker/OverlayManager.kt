@@ -35,6 +35,8 @@ class OverlayManager(
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var containerView: InterceptFrameLayout? = null
+  private var activeToastView: View? = null
+  private var dismissToastRunnable: Runnable? = null
 
   @Volatile
   private var activeTargetKey: String? = null
@@ -56,6 +58,46 @@ class OverlayManager(
 
   fun getActiveSourcePackage(): String? = activeSourcePackage
 
+  fun showToast(message: String) {
+    mainHandler.post {
+      if (!Settings.canDrawOverlays(context)) return@post
+      removeToastImmediate()
+      try {
+        val view = LayoutInflater.from(context).inflate(R.layout.layout_toast_pill, null)
+        view.findViewById<TextView>(R.id.tvToastMessage).text = message
+        val params = WindowManager.LayoutParams(
+          WindowManager.LayoutParams.WRAP_CONTENT,
+          WindowManager.LayoutParams.WRAP_CONTENT,
+          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+          PixelFormat.TRANSLUCENT
+        ).apply {
+          gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+          y = 96
+        }
+        windowManager.addView(view, params)
+        activeToastView = view
+        val r = Runnable { removeToastImmediate() }
+        dismissToastRunnable = r
+        mainHandler.postDelayed(r, 2_200L)
+      } catch (_: Exception) {
+        activeToastView = null
+      }
+    }
+  }
+
+  private fun removeToastImmediate() {
+    dismissToastRunnable?.let { mainHandler.removeCallbacks(it) }
+    dismissToastRunnable = null
+    val view = activeToastView ?: return
+    activeToastView = null
+    try {
+      windowManager.removeViewImmediate(view)
+    } catch (_: Exception) {
+    }
+  }
+
   fun show(
     targetKey: String,
     sourcePackage: String,
@@ -63,7 +105,6 @@ class OverlayManager(
     forceHardLock: Boolean,
     interceptCount: Int
   ) {
-    // Synchronous guard prevents burst re-triggers before mainHandler executes
     if (isShowingOrPending && activeTargetKey == targetKey) {
       return
     }
@@ -82,7 +123,6 @@ class OverlayManager(
         return@post
       }
 
-      // Remove any stale view without clearing pending state
       detachViewOnly()
 
       val hardLock =
@@ -118,8 +158,12 @@ class OverlayManager(
         tvHardLockNotice.visibility = View.VISIBLE
       } else {
         val targetSentence = GuardianStateStore.unlockSentence
-        tvModeSubtitle.text =
-          "Friction Gate is active. Any typo or paste resets your progress."
+        val debt = GuardianStateStore.getBorrowedMinutesToday(context)
+        tvModeSubtitle.text = if (debt > 0) {
+          "Unlocking borrows 5m onto your ${debt}m focus debt (locks again on screen-off)."
+        } else {
+          "Unlocking borrows 5m onto your next Focus Session (locks again on screen-off)."
+        }
         llFrictionSection.visibility = View.VISIBLE
         tvHardLockNotice.visibility = View.GONE
         tvTargetSentence.text = targetSentence
@@ -204,7 +248,6 @@ class OverlayManager(
       imm?.hideSoftInputFromWindow(view.windowToken, 0)
       windowManager.removeViewImmediate(view)
     } catch (_: Exception) {
-      // View already detached
     } finally {
       containerView = null
     }
@@ -270,7 +313,7 @@ class OverlayManager(
         statusText.setTextColor(0xFFA8C7FA.toInt())
 
         if (typed == targetSentence) {
-          GuardianStateStore.grantFiveMinuteGrace(targetKey)
+          GuardianStateStore.grantFiveMinuteGrace(context, targetKey)
           dismissImmediate()
         }
       }
@@ -287,9 +330,7 @@ class OverlayManager(
 
   private fun registerOnBackCallback(view: View) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val callback = OnBackInvokedCallback {
-        // Consumed intentionally to prevent dismissing the overlay with Back gesture.
-      }
+      val callback = OnBackInvokedCallback {}
       backInvokedCallback = callback
       view.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
         OnBackInvokedDispatcher.PRIORITY_OVERLAY,

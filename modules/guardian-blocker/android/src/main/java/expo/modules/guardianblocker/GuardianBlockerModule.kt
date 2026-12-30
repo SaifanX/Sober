@@ -20,12 +20,23 @@ class GuardianBlockerModule : Module() {
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
+  @Volatile
+  private var cachedInstalledApps: List<Map<String, String>>? = null
+
+  @Volatile
+  private var cachedAppsAtMs: Long = 0L
+
+  companion object {
+    private const val APPS_CACHE_TTL_MS = 5L * 60L * 1000L
+  }
+
   override fun definition() = ModuleDefinition {
     Name("GuardianBlocker")
 
     Function("syncConfig") {
       blockedPackages: List<String>,
       blockedUrls: List<String>,
+      blockedShortPlatforms: List<String>,
       blockUnmappedBrowsers: Boolean,
       strictMode: Boolean,
       frictionMode: String,
@@ -35,6 +46,7 @@ class GuardianBlockerModule : Module() {
         context = context,
         packages = blockedPackages,
         urls = blockedUrls,
+        shortPlatforms = blockedShortPlatforms,
         blockUnmapped = blockUnmappedBrowsers,
         strict = strictMode,
         mode = frictionMode,
@@ -44,6 +56,15 @@ class GuardianBlockerModule : Module() {
     }
 
     AsyncFunction("getInstalledApps") {
+      val now = System.currentTimeMillis()
+      val existing = cachedInstalledApps
+      if (existing != null &&
+        !GuardianStateStore.installedAppsCacheDirty &&
+        (now - cachedAppsAtMs) < APPS_CACHE_TTL_MS
+      ) {
+        return@AsyncFunction existing
+      }
+
       val pm = context.packageManager
       val launchIntent = Intent(Intent.ACTION_MAIN, null).apply {
         addCategory(Intent.CATEGORY_LAUNCHER)
@@ -59,7 +80,7 @@ class GuardianBlockerModule : Module() {
       }
 
       val seen = HashSet<String>()
-      val apps = ArrayList<Map<String, String>>()
+      val apps = ArrayList<Map<String, String>>(resolved.size)
       for (info in resolved) {
         val pkg = info.activityInfo?.packageName ?: continue
         if (pkg == context.packageName || !seen.add(pkg)) continue
@@ -72,6 +93,10 @@ class GuardianBlockerModule : Module() {
         )
       }
       apps.sortBy { it["label"]?.lowercase() }
+
+      cachedInstalledApps = apps
+      cachedAppsAtMs = now
+      GuardianStateStore.installedAppsCacheDirty = false
       apps
     }
 
@@ -94,6 +119,19 @@ class GuardianBlockerModule : Module() {
 
     Function("getInterceptEventsToday") {
       GuardianStateStore.getInterceptEventsToday(context)
+    }
+
+    Function("getBorrowedMinutesToday") {
+      GuardianStateStore.getBorrowedMinutesToday(context)
+    }
+
+    Function("clearBorrowedMinutesToday") {
+      GuardianStateStore.clearBorrowedMinutesToday(context)
+    }
+
+    Function("getFocusEndEpochMs") {
+      GuardianStateStore.init(context)
+      GuardianStateStore.focusEndEpochMs.toDouble()
     }
   }
 

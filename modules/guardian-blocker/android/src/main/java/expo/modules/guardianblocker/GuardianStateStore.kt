@@ -13,6 +13,7 @@ object GuardianStateStore {
   private const val PREFS_NAME = "sober_guardian_state"
   private const val KEY_BLOCKED_PACKAGES = "blocked_packages"
   private const val KEY_BLOCKED_URLS = "blocked_urls"
+  private const val KEY_BLOCKED_SHORTS = "blocked_short_platforms"
   private const val KEY_BLOCK_UNMAPPED_BROWSERS = "block_unmapped_browsers"
   private const val KEY_STRICT_MODE = "strict_mode"
   private const val KEY_FRICTION_MODE = "friction_mode"
@@ -21,6 +22,8 @@ object GuardianStateStore {
   private const val KEY_INTERCEPT_COUNT = "intercept_count"
   private const val KEY_INTERCEPT_DATE = "intercept_date"
   private const val KEY_INTERCEPT_EVENTS = "intercept_events"
+  private const val KEY_BORROWED_MINUTES = "borrowed_minutes_today"
+  private const val KEY_BORROWED_DATE = "borrowed_date"
 
   const val MODE_FRICTION = "friction"
   const val MODE_HARD_LOCK = "hard_lock"
@@ -43,6 +46,10 @@ object GuardianStateStore {
 
   @Volatile
   var blockedUrls: List<String> = emptyList()
+    private set
+
+  @Volatile
+  var blockedShortPlatforms: Set<String> = emptySet()
     private set
 
   @Volatile
@@ -74,6 +81,9 @@ object GuardianStateStore {
   @Volatile
   private var lastInterceptAtMs: Long = 0L
 
+  @Volatile
+  var installedAppsCacheDirty: Boolean = true
+
   private val graceUntilByTarget = ConcurrentHashMap<String, Long>()
   private val counterLock = Any()
 
@@ -85,6 +95,7 @@ object GuardianStateStore {
 
     blockedPackages = (sp.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet()).toHashSet()
     blockedUrls = parseStringList(sp.getString(KEY_BLOCKED_URLS, "[]"))
+    blockedShortPlatforms = (sp.getStringSet(KEY_BLOCKED_SHORTS, emptySet()) ?: emptySet()).toHashSet()
     blockUnmappedBrowsers = sp.getBoolean(KEY_BLOCK_UNMAPPED_BROWSERS, false)
     strictMode = sp.getBoolean(KEY_STRICT_MODE, false)
     frictionMode = sp.getString(KEY_FRICTION_MODE, MODE_FRICTION) ?: MODE_FRICTION
@@ -100,6 +111,7 @@ object GuardianStateStore {
     context: Context,
     packages: List<String>,
     urls: List<String>,
+    shortPlatforms: List<String>,
     blockUnmapped: Boolean,
     strict: Boolean,
     mode: String,
@@ -109,11 +121,13 @@ object GuardianStateStore {
     init(context)
     val pkgSet = packages.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
     val urlList = urls.map { normalizeUrlRule(it) }.filter { it.isNotEmpty() }.distinct()
+    val shortsSet = shortPlatforms.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
     val sanitizedMode = if (mode == MODE_HARD_LOCK) MODE_HARD_LOCK else MODE_FRICTION
     val sanitizedSentence = sentence.trim().ifEmpty { DEFAULT_UNLOCK_SENTENCE }
 
     blockedPackages = pkgSet
     blockedUrls = urlList
+    blockedShortPlatforms = shortsSet
     blockUnmappedBrowsers = blockUnmapped
     strictMode = strict
     frictionMode = sanitizedMode
@@ -123,6 +137,7 @@ object GuardianStateStore {
     prefs?.edit()?.apply {
       putStringSet(KEY_BLOCKED_PACKAGES, pkgSet)
       putString(KEY_BLOCKED_URLS, JSONArray(urlList).toString())
+      putStringSet(KEY_BLOCKED_SHORTS, shortsSet)
       putBoolean(KEY_BLOCK_UNMAPPED_BROWSERS, blockUnmapped)
       putBoolean(KEY_STRICT_MODE, strict)
       putString(KEY_FRICTION_MODE, sanitizedMode)
@@ -136,6 +151,27 @@ object GuardianStateStore {
     return focusEndEpochMs > nowMs
   }
 
+  fun getRemainingFocusMs(nowMs: Long = System.currentTimeMillis()): Long {
+    val rem = focusEndEpochMs - nowMs
+    return if (rem > 0L) rem else 0L
+  }
+
+  fun toggleQuickTileFocusSession(context: Context): Boolean {
+    init(context)
+    val now = System.currentTimeMillis()
+    val active = isFocusSessionActive(now)
+    val nextEnd = if (active) {
+      if (strictMode) return true // Cannot cancel early in Strict Mode
+      0L
+    } else {
+      val debtMs = getBorrowedMinutesToday(context).toLong() * 60_000L
+      now + (25L * 60_000L) + debtMs
+    }
+    focusEndEpochMs = nextEnd
+    prefs?.edit()?.putLong(KEY_FOCUS_END_EPOCH_MS, nextEnd)?.apply()
+    return nextEnd > now
+  }
+
   fun setPostHomeGrace() {
     postHomeGraceUntilMs = System.currentTimeMillis() + POST_HOME_GRACE_MS
   }
@@ -144,8 +180,15 @@ object GuardianStateStore {
     return nowMs < postHomeGraceUntilMs
   }
 
-  fun grantFiveMinuteGrace(targetKey: String) {
+  fun grantFiveMinuteGrace(context: Context, targetKey: String) {
     graceUntilByTarget[targetKey] = System.currentTimeMillis() + GRACE_DURATION_MS
+    addBorrowedMinutes(context, 5)
+  }
+
+  fun clearAllGraceWindows(): Int {
+    val count = graceUntilByTarget.size
+    graceUntilByTarget.clear()
+    return count
   }
 
   fun isTargetInGrace(targetKey: String, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -157,6 +200,34 @@ object GuardianStateStore {
     return true
   }
 
+  fun addBorrowedMinutes(context: Context, minutes: Int): Int {
+    init(context)
+    synchronized(counterLock) {
+      val sp = prefs ?: return 0
+      ensureCurrentDayLocked(sp)
+      val next = sp.getInt(KEY_BORROWED_MINUTES, 0) + minutes
+      sp.edit().putInt(KEY_BORROWED_MINUTES, next).apply()
+      return next
+    }
+  }
+
+  fun getBorrowedMinutesToday(context: Context): Int {
+    init(context)
+    synchronized(counterLock) {
+      val sp = prefs ?: return 0
+      ensureCurrentDayLocked(sp)
+      return sp.getInt(KEY_BORROWED_MINUTES, 0)
+    }
+  }
+
+  fun clearBorrowedMinutesToday(context: Context) {
+    init(context)
+    synchronized(counterLock) {
+      val sp = prefs ?: return
+      sp.edit().putInt(KEY_BORROWED_MINUTES, 0).apply()
+    }
+  }
+
   fun recordIntercept(context: Context, target: String): Int {
     init(context)
     synchronized(counterLock) {
@@ -165,7 +236,6 @@ object GuardianStateStore {
       val now = System.currentTimeMillis()
       val currentCount = sp.getInt(KEY_INTERCEPT_COUNT, 0)
 
-      // Deduplicate rapid window transition bursts for the exact same target
       if (target == lastInterceptTarget && (now - lastInterceptAtMs) < INTERCEPT_DEDUP_WINDOW_MS) {
         return currentCount
       }
@@ -236,6 +306,13 @@ object GuardianStateStore {
         .putString(KEY_INTERCEPT_DATE, todayKey)
         .putInt(KEY_INTERCEPT_COUNT, 0)
         .putString(KEY_INTERCEPT_EVENTS, "[]")
+        .apply()
+    }
+    val storedBorrowedKey = sp.getString(KEY_BORROWED_DATE, null)
+    if (storedBorrowedKey != todayKey) {
+      sp.edit()
+        .putString(KEY_BORROWED_DATE, todayKey)
+        .putInt(KEY_BORROWED_MINUTES, 0)
         .apply()
     }
   }

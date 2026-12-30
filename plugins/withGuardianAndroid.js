@@ -10,6 +10,8 @@ const {
 
 const ACCESSIBILITY_SERVICE_NAME =
   'expo.modules.guardianblocker.GuardianAccessibilityService';
+const QUICK_TILE_SERVICE_NAME =
+  'expo.modules.guardianblocker.FocusQuickTileService';
 
 const REQUIRED_PERMISSIONS = [
   { name: 'android.permission.SYSTEM_ALERT_WINDOW' },
@@ -108,6 +110,44 @@ function ensureAccessibilityService(application) {
   });
 }
 
+/**
+ * Registers FocusQuickTileService so users can toggle a 25m focus session from Android Quick Settings.
+ */
+function ensureQuickTileService(application) {
+  if (!Array.isArray(application.service)) {
+    application.service = [];
+  }
+
+  const alreadyRegistered = application.service.some(
+    (service) => service.$ && service.$['android:name'] === QUICK_TILE_SERVICE_NAME
+  );
+
+  if (alreadyRegistered) {
+    return;
+  }
+
+  application.service.push({
+    $: {
+      'android:name': QUICK_TILE_SERVICE_NAME,
+      'android:label': '@string/quick_tile_label',
+      'android:icon': '@mipmap/ic_launcher_monochrome',
+      'android:permission': 'android.permission.BIND_QUICK_SETTINGS_TILE',
+      'android:exported': 'true',
+    },
+    'intent-filter': [
+      {
+        action: [
+          {
+            $: {
+              'android:name': 'android.service.quicksettings.action.QS_TILE',
+            },
+          },
+        ],
+      },
+    ],
+  });
+}
+
 const withGuardianManifest = (config) =>
   withAndroidManifest(config, (modConfig) => {
     const manifest = modConfig.modResults.manifest;
@@ -126,6 +166,7 @@ const withGuardianManifest = (config) =>
       modConfig.modResults
     );
     ensureAccessibilityService(mainApplication);
+    ensureQuickTileService(mainApplication);
 
     return modConfig;
   });
@@ -137,6 +178,10 @@ const withGuardianStrings = (config) =>
         {
           $: { name: 'accessibility_service_label', translatable: 'false' },
           _: 'Sober Blocker',
+        },
+        {
+          $: { name: 'quick_tile_label', translatable: 'false' },
+          _: 'Sober Focus',
         },
         {
           $: { name: 'accessibility_service_description', translatable: 'false' },

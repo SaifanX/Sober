@@ -1,59 +1,78 @@
 package expo.modules.guardianblocker
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
-import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class GuardianAccessibilityService : AccessibilityService() {
 
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val inspectExecutor: ExecutorService = Executors.newSingleThreadExecutor()
   private var overlayManager: OverlayManager? = null
 
+  @Volatile
   private var cachedImePackages: Set<String> = emptySet()
+
+  @Volatile
   private var cachedLauncherPackages: Set<String> = emptySet()
+
+  @Volatile
+  private var cachedBrowserPackages: Set<String> = emptySet()
+
+  @Volatile
   private var lastSystemCacheRefreshMs = 0L
 
-  private var pendingUrlCheckRunnable: Runnable? = null
+  @Volatile
+  private var lastShortsBounceAtMs = 0L
+
+  @Volatile
+  private var lastTamperBounceAtMs = 0L
+
+  private var pendingInspectRunnable: Runnable? = null
   private var lastActivePackage: String? = null
+  private var receiversRegistered = false
+
+  private val screenOffReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+      if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+        // Snap shut any borrowed 5-minute grace window as soon as the screen turns off
+        GuardianStateStore.clearAllGraceWindows()
+        overlayManager?.dismiss()
+      }
+    }
+  }
+
+  private val packageChangedReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+      GuardianStateStore.installedAppsCacheDirty = true
+      refreshSystemPackagesIfNeeded(force = true)
+    }
+  }
 
   companion object {
     private const val CACHE_REFRESH_INTERVAL_MS = 60_000L
-    private const val URL_SCRAPE_DEBOUNCE_MS = 150L
+    private const val DEEP_INSPECT_DEBOUNCE_MS = 120L
+    private const val BOUNCE_COOLDOWN_MS = 1_400L
     private const val SETTINGS_PACKAGE = "com.android.settings"
     private const val PLAY_STORE_PACKAGE = "com.android.vending"
     private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 
-    private val MAPPED_BROWSER_URL_IDS = mapOf(
-      "com.android.chrome" to "com.android.chrome:id/url_bar",
-      "com.chrome.beta" to "com.chrome.beta:id/url_bar",
-      "com.chrome.dev" to "com.chrome.dev:id/url_bar",
-      "com.brave.browser" to "com.brave.browser:id/url_bar",
-      "com.microsoft.emmx" to "com.microsoft.emmx:id/url_bar",
-      "com.sec.android.app.sbrowser" to "com.sec.android.app.sbrowser:id/location_bar_edit_text",
-      "org.mozilla.firefox" to "org.mozilla.firefox:id/mozac_browser_toolbar_url_view",
-      "org.mozilla.fenix" to "org.mozilla.fenix:id/mozac_browser_toolbar_url_view",
-      "com.opera.browser" to "com.opera.browser:id/url_field",
-      "com.duckduckgo.mobile.android" to "com.duckduckgo.mobile.android:id/omnibarTextInput"
-    )
-
-    private val UNMAPPED_ALT_BROWSERS = setOf(
-      "org.mozilla.firefox",
-      "org.mozilla.fenix",
-      "com.brave.browser",
-      "com.opera.browser",
-      "com.opera.mini.native",
-      "com.microsoft.emmx",
-      "com.sec.android.app.sbrowser",
-      "com.duckduckgo.mobile.android",
-      "com.vivaldi.browser",
-      "com.kiwibrowser.browser",
-      "com.UCMobile.intl"
+    private val PRIMARY_SCRAPED_BROWSERS = setOf(
+      "com.android.chrome",
+      "com.chrome.beta",
+      "com.chrome.dev"
     )
   }
 
@@ -63,7 +82,8 @@ class GuardianAccessibilityService : AccessibilityService() {
     overlayManager = OverlayManager(applicationContext) {
       performGlobalAction(GLOBAL_ACTION_HOME)
     }
-    refreshSystemPackagesIfNeeded(force = true)
+    registerDynamicReceivers()
+    inspectExecutor.submit { refreshSystemPackagesIfNeeded(force = true) }
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -75,13 +95,14 @@ class GuardianAccessibilityService : AccessibilityService() {
       return
     }
 
-    refreshSystemPackagesIfNeeded(force = false, nowMs = now)
+    if (now - lastSystemCacheRefreshMs >= CACHE_REFRESH_INTERVAL_MS) {
+      inspectExecutor.submit { refreshSystemPackagesIfNeeded(force = false) }
+    }
 
     val manager = overlayManager
     val overlayActive = manager?.isOverlayActiveOrPending() == true
 
-    // CRITICAL: Our own WindowManager overlay emits AccessibilityEvents with applicationContext.packageName.
-    // Never dismiss our own overlay when the overlay itself gains window focus!
+    // Never dismiss our own WindowManager overlay when it emits accessibility focus events
     if (pkg == applicationContext.packageName) {
       val eventClass = event.className?.toString() ?: ""
       if (overlayActive && eventClass == "${applicationContext.packageName}.MainActivity") {
@@ -90,12 +111,10 @@ class GuardianAccessibilityService : AccessibilityService() {
       return
     }
 
-    // SystemUI and active keyboard (IME) windows must never trigger blocking or dismiss the Friction Gate keyboard.
     if (pkg == SYSTEM_UI_PACKAGE || cachedImePackages.contains(pkg)) {
       return
     }
 
-    // If user navigated to the Home launcher (e.g. system Home gesture), cleanly dismiss any active overlay.
     if (cachedLauncherPackages.contains(pkg)) {
       if (overlayActive) {
         manager?.dismiss()
@@ -108,63 +127,64 @@ class GuardianAccessibilityService : AccessibilityService() {
       AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
         lastActivePackage = pkg
 
-        // If the overlay is already up for this exact source app, ignore secondary activity/popup transitions underneath.
         if (overlayActive && manager?.getActiveSourcePackage() == pkg) {
           return
         }
 
-        val blocked = checkAndBlockPackage(pkg, now)
-        if (blocked) {
+        if (checkAndBlockPackage(pkg, now)) {
           return
         }
 
-        // User switched to a different, allowed app (e.g. via Recents): dismiss any stale overlay.
         if (overlayActive) {
           manager?.dismiss()
         }
 
-        if (MAPPED_BROWSER_URL_IDS.containsKey(pkg) && GuardianStateStore.blockedUrls.isNotEmpty()) {
-          scheduleDebouncedUrlCheck(pkg)
+        if (needsDeepInspection(pkg)) {
+          scheduleDeepInspection(pkg)
         }
       }
 
-      AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+      AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+      AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
         if (overlayActive) return
         val targetPkg = lastActivePackage ?: pkg
-        if (MAPPED_BROWSER_URL_IDS.containsKey(targetPkg) &&
-          GuardianStateStore.blockedUrls.isNotEmpty()
-        ) {
-          scheduleDebouncedUrlCheck(targetPkg)
+        if (needsDeepInspection(targetPkg)) {
+          scheduleDeepInspection(targetPkg)
         }
       }
     }
   }
 
   override fun onInterrupt() {
-    pendingUrlCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+    pendingInspectRunnable?.let { mainHandler.removeCallbacks(it) }
     overlayManager?.dismiss()
   }
 
   override fun onDestroy() {
-    pendingUrlCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+    pendingInspectRunnable?.let { mainHandler.removeCallbacks(it) }
     overlayManager?.dismiss()
+    unregisterDynamicReceivers()
+    inspectExecutor.shutdownNow()
     super.onDestroy()
   }
 
-  private fun checkAndBlockPackage(pkg: String, nowMs: Long): Boolean {
-    // 1. Strict Mode: protect Settings so accessibility/overlay cannot be turned off
-    if (GuardianStateStore.strictMode && pkg == SETTINGS_PACKAGE) {
-      triggerOverlay(
-        targetKey = "strict:$SETTINGS_PACKAGE",
-        sourcePackage = pkg,
-        displayTarget = "Android Settings (Strict Mode)",
-        forceHardLock = true
-      )
+  private fun needsDeepInspection(pkg: String): Boolean {
+    if (GuardianStateStore.strictMode && pkg == SETTINGS_PACKAGE) return true
+    if (ShortsPlatformManager.isMonitoredPackage(pkg, GuardianStateStore.blockedShortPlatforms)) {
       return true
     }
+    if (cachedBrowserPackages.contains(pkg) &&
+      (GuardianStateStore.blockedUrls.isNotEmpty() ||
+        GuardianStateStore.blockedShortPlatforms.isNotEmpty())
+    ) {
+      return true
+    }
+    return false
+  }
 
-    // 2. Focus Session anti-bypass: Play Store & alternate browsers
+  private fun checkAndBlockPackage(pkg: String, nowMs: Long): Boolean {
     val focusActive = GuardianStateStore.isFocusSessionActive(nowMs)
+
     if (focusActive && pkg == PLAY_STORE_PACKAGE) {
       triggerOverlay(
         targetKey = "focus:$PLAY_STORE_PACKAGE",
@@ -175,9 +195,11 @@ class GuardianAccessibilityService : AccessibilityService() {
       return true
     }
 
+    // Optional alternate-browser lock during Focus Sessions (all discovered browsers except primary Chrome)
     if (focusActive &&
       GuardianStateStore.blockUnmappedBrowsers &&
-      UNMAPPED_ALT_BROWSERS.contains(pkg)
+      cachedBrowserPackages.contains(pkg) &&
+      !PRIMARY_SCRAPED_BROWSERS.contains(pkg)
     ) {
       val targetKey = "browser:$pkg"
       if (GuardianStateStore.isTargetInGrace(targetKey, nowMs)) {
@@ -192,7 +214,6 @@ class GuardianAccessibilityService : AccessibilityService() {
       return true
     }
 
-    // 3. Direct O(1) blacklisted package check
     if (GuardianStateStore.blockedPackages.contains(pkg)) {
       val targetKey = "pkg:$pkg"
       if (GuardianStateStore.isTargetInGrace(targetKey, nowMs)) {
@@ -210,78 +231,99 @@ class GuardianAccessibilityService : AccessibilityService() {
     return false
   }
 
-  private fun scheduleDebouncedUrlCheck(browserPackage: String) {
-    pendingUrlCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+  private fun scheduleDeepInspection(targetPkg: String) {
+    pendingInspectRunnable?.let { mainHandler.removeCallbacks(it) }
     val runnable = Runnable {
-      inspectBrowserUrl(browserPackage)
+      if (!inspectExecutor.isShutdown) {
+        inspectExecutor.submit { runDeepInspection(targetPkg) }
+      }
     }
-    pendingUrlCheckRunnable = runnable
-    mainHandler.postDelayed(runnable, URL_SCRAPE_DEBOUNCE_MS)
+    pendingInspectRunnable = runnable
+    mainHandler.postDelayed(runnable, DEEP_INSPECT_DEBOUNCE_MS)
   }
 
-  private fun inspectBrowserUrl(browserPackage: String) {
+  private fun runDeepInspection(expectedPkg: String) {
     val now = System.currentTimeMillis()
     if (GuardianStateStore.isInPostHomeGrace(now)) return
     if (overlayManager?.isOverlayActiveOrPending() == true) return
 
-    val urlBarId = MAPPED_BROWSER_URL_IDS[browserPackage] ?: return
     val root = rootInActiveWindow ?: return
-
     try {
-      if (root.packageName?.toString() != browserPackage) return
-      val nodes = root.findAccessibilityNodeInfosByViewId(urlBarId)
-      if (nodes.isNullOrEmpty()) return
+      val rootPkg = root.packageName?.toString() ?: return
+      if (rootPkg != expectedPkg) return
 
-      var matchedRule: String? = null
-      var matchedDisplay: String? = null
-
-      for (node in nodes) {
-        try {
-          if (node.isFocused) {
-            continue
+      // 1. Smart Tamper-Only Strict Mode: block only Sober's Settings / Accessibility / Admin pages
+      if (GuardianStateStore.strictMode &&
+        rootPkg == SETTINGS_PACKAGE &&
+        DeviceFeaturesManager.isTamperingWithSober(applicationContext, rootPkg, root)
+      ) {
+        if (now - lastTamperBounceAtMs >= BOUNCE_COOLDOWN_MS) {
+          lastTamperBounceAtMs = now
+          GuardianStateStore.setPostHomeGrace()
+          GuardianStateStore.recordIntercept(applicationContext, "Settings Tamper Guard")
+          mainHandler.post {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            overlayManager?.showToast("Strict Mode: Sober settings locked")
           }
-          val rawText = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: continue
-          if (rawText.isEmpty()) continue
-          val normalizedUrl = GuardianStateStore.normalizeUrlRule(rawText)
-          for (rule in GuardianStateStore.blockedUrls) {
-            if (urlMatchesRule(normalizedUrl, rule)) {
-              matchedRule = rule
-              matchedDisplay = normalizedUrl
-              break
-            }
-          }
-          if (matchedRule != null) break
-        } finally {
-          recycleCompat(node)
         }
+        return
       }
 
-      if (matchedRule != null && matchedDisplay != null) {
-        val targetKey = "url:$matchedRule"
-        if (!GuardianStateStore.isTargetInGrace(targetKey, now)) {
-          val focusActive = GuardianStateStore.isFocusSessionActive(now)
-          triggerOverlay(
-            targetKey = targetKey,
-            sourcePackage = browserPackage,
-            displayTarget = matchedDisplay,
-            forceHardLock = focusActive && GuardianStateStore.strictMode
-          )
+      // 2. Native in-app short-form blocking (IG Reels, IG Explore, YT Shorts, Snapchat Spotlight, Reddit video)
+      val shortFeatures = GuardianStateStore.blockedShortPlatforms
+      val openShortFeature = ShortsPlatformManager.detectOpenShortFeed(
+        packageName = rootPkg,
+        root = root,
+        enabledFeatures = shortFeatures
+      )
+      if (openShortFeature != null) {
+        if (now - lastShortsBounceAtMs >= BOUNCE_COOLDOWN_MS) {
+          lastShortsBounceAtMs = now
+          GuardianStateStore.recordIntercept(applicationContext, openShortFeature)
+          mainHandler.post {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            overlayManager?.showToast("Blocked $openShortFeature")
+          }
+        }
+        return
+      }
+
+      // 3. Dynamic browser URL & short-form URL blocking across all discovered browsers
+      if (cachedBrowserPackages.contains(rootPkg)) {
+        val normalizedUrl = BrowserManager.extractNormalizedUrl(root, rootPkg) ?: return
+
+        val shortUrlLabel = ShortsPlatformManager.detectBlockedShortUrl(normalizedUrl, shortFeatures)
+        if (shortUrlLabel != null) {
+          if (now - lastShortsBounceAtMs >= BOUNCE_COOLDOWN_MS) {
+            lastShortsBounceAtMs = now
+            GuardianStateStore.recordIntercept(applicationContext, shortUrlLabel)
+            mainHandler.post {
+              performGlobalAction(GLOBAL_ACTION_BACK)
+              overlayManager?.showToast("Blocked $shortUrlLabel")
+            }
+          }
+          return
+        }
+
+        for (rule in GuardianStateStore.blockedUrls) {
+          if (BrowserManager.urlMatchesRule(normalizedUrl, rule)) {
+            val targetKey = "url:$rule"
+            if (!GuardianStateStore.isTargetInGrace(targetKey, now)) {
+              val focusActive = GuardianStateStore.isFocusSessionActive(now)
+              triggerOverlay(
+                targetKey = targetKey,
+                sourcePackage = rootPkg,
+                displayTarget = normalizedUrl,
+                forceHardLock = focusActive && GuardianStateStore.strictMode
+              )
+            }
+            break
+          }
         }
       }
     } finally {
       recycleCompat(root)
     }
-  }
-
-  private fun urlMatchesRule(normalizedUrl: String, rule: String): Boolean {
-    if (normalizedUrl == rule) return true
-    if (normalizedUrl.startsWith("$rule/")) return true
-    if (normalizedUrl.startsWith("$rule?")) return true
-    val hostPart = normalizedUrl.substringBefore('/').substringBefore('?')
-    if (!rule.contains('/')) {
-      return hostPart == rule || hostPart.endsWith(".$rule")
-    }
-    return normalizedUrl.contains(rule)
   }
 
   private fun triggerOverlay(
@@ -313,7 +355,8 @@ class GuardianAccessibilityService : AccessibilityService() {
     }
   }
 
-  private fun refreshSystemPackagesIfNeeded(force: Boolean, nowMs: Long = System.currentTimeMillis()) {
+  private fun refreshSystemPackagesIfNeeded(force: Boolean) {
+    val nowMs = System.currentTimeMillis()
     if (!force && nowMs - lastSystemCacheRefreshMs < CACHE_REFRESH_INTERVAL_MS) return
     lastSystemCacheRefreshMs = nowMs
 
@@ -326,16 +369,72 @@ class GuardianAccessibilityService : AccessibilityService() {
 
     try {
       val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-      val resolved = packageManager.queryIntentActivities(homeIntent, 0)
+      val resolved = queryActivitiesCompat(homeIntent)
       cachedLauncherPackages = resolved.mapNotNull { it.activityInfo?.packageName }.toSet()
     } catch (_: Exception) {
       cachedLauncherPackages = emptySet()
+    }
+
+    try {
+      val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://www.google.com"))
+      val resolvedBrowsers = queryActivitiesCompat(browserIntent)
+      cachedBrowserPackages = resolvedBrowsers
+        .mapNotNull { it.activityInfo?.packageName }
+        .filter { it != applicationContext.packageName }
+        .toSet()
+    } catch (_: Exception) {
+      cachedBrowserPackages = emptySet()
+    }
+  }
+
+  private fun queryActivitiesCompat(intent: Intent) =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      packageManager.queryIntentActivities(
+        intent,
+        PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong())
+      )
+    } else {
+      @Suppress("DEPRECATION")
+      packageManager.queryIntentActivities(intent, 0)
+    }
+
+  private fun registerDynamicReceivers() {
+    if (receiversRegistered) return
+    try {
+      val screenFilter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+      val pkgFilter = IntentFilter().apply {
+        addAction(Intent.ACTION_PACKAGE_ADDED)
+        addAction(Intent.ACTION_PACKAGE_REMOVED)
+        addDataScheme("package")
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        registerReceiver(screenOffReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
+        registerReceiver(packageChangedReceiver, pkgFilter, Context.RECEIVER_NOT_EXPORTED)
+      } else {
+        registerReceiver(screenOffReceiver, screenFilter)
+        registerReceiver(packageChangedReceiver, pkgFilter)
+      }
+      receiversRegistered = true
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun unregisterDynamicReceivers() {
+    if (!receiversRegistered) return
+    receiversRegistered = false
+    try {
+      unregisterReceiver(screenOffReceiver)
+    } catch (_: Exception) {
+    }
+    try {
+      unregisterReceiver(packageChangedReceiver)
+    } catch (_: Exception) {
     }
   }
 
   @Suppress("DEPRECATION")
   private fun recycleCompat(node: AccessibilityNodeInfo) {
-    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
       try {
         node.recycle()
       } catch (_: Exception) {

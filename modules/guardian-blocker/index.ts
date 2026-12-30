@@ -3,6 +3,13 @@ import { requireOptionalNativeModule } from 'expo-modules-core';
 
 export type FrictionMode = 'friction' | 'hard_lock';
 
+export type ShortPlatformKey =
+  | 'ig_reels'
+  | 'ig_explore'
+  | 'yt_shorts'
+  | 'snap_spotlight'
+  | 'reddit_shorts';
+
 export type PermissionGateType =
   | 'accessibility'
   | 'overlay'
@@ -32,6 +39,7 @@ interface GuardianBlockerNativeModule {
   syncConfig(
     blockedPackages: string[],
     blockedUrls: string[],
+    blockedShortPlatforms: string[],
     blockUnmappedBrowsers: boolean,
     strictMode: boolean,
     frictionMode: FrictionMode,
@@ -43,6 +51,9 @@ interface GuardianBlockerNativeModule {
   openPermissionSettings(type: PermissionGateType): boolean;
   getInterceptCountToday(): number;
   getInterceptEventsToday(): InterceptEvent[];
+  getBorrowedMinutesToday(): number;
+  clearBorrowedMinutesToday(): void;
+  getFocusEndEpochMs(): number;
 }
 
 const nativeModule =
@@ -55,6 +66,7 @@ export const isNativeBlockerAvailable = nativeModule !== null;
 export function syncConfig(
   blockedPackages: string[],
   blockedUrls: string[],
+  blockedShortPlatforms: ShortPlatformKey[],
   blockUnmappedBrowsers: boolean,
   strictMode: boolean,
   frictionMode: FrictionMode,
@@ -64,6 +76,7 @@ export function syncConfig(
   nativeModule?.syncConfig(
     blockedPackages,
     blockedUrls,
+    blockedShortPlatforms,
     blockUnmappedBrowsers,
     strictMode,
     frictionMode,
@@ -102,4 +115,18 @@ export function getInterceptCountToday(): number {
 export function getInterceptEventsToday(): InterceptEvent[] {
   if (!nativeModule) return [];
   return nativeModule.getInterceptEventsToday();
+}
+
+export function getBorrowedMinutesToday(): number {
+  if (!nativeModule) return 0;
+  return nativeModule.getBorrowedMinutesToday();
+}
+
+export function clearBorrowedMinutesToday(): void {
+  nativeModule?.clearBorrowedMinutesToday();
+}
+
+export function getFocusEndEpochMs(): number {
+  if (!nativeModule) return 0;
+  return nativeModule.getFocusEndEpochMs();
 }
