@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
+import { MaterialIcons } from '@expo/vector-icons';
 import {
   WebView,
   WebViewMessageEvent,
@@ -19,7 +20,7 @@ import {
   INSTAGRAM_BLOCKED_PATH_REGEX,
 } from '../config/webSelectors';
 import { getGuardianSnapshot } from '../db/database';
-import { COLORS, MONO_FONT, RADIUS } from '../theme/tokens';
+import { M3_COLORS, M3_SHAPE } from '../theme/tokens';
 
 export function CleanInstagramScreen() {
   const webViewRef = useRef<WebView<{}>>(null);
@@ -59,57 +60,52 @@ export function CleanInstagramScreen() {
           parsed.hostname.endsWith('instagram.com') &&
           INSTAGRAM_BLOCKED_PATH_REGEX.test(parsed.pathname)
         ) {
-          setNotice(`Blocked ${parsed.pathname} -> redirected to Inbox`);
+          setNotice(`Blocked ${parsed.pathname} and returned to Inbox`);
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
           redirectToInbox();
           return false;
         }
       } catch {
-        // Ignore malformed non-http URLs (e.g. about:blank)
+        // Ignore malformed non-http URLs
       }
       return true;
     },
     [redirectToInbox]
   );
 
-  const handleMessage = useCallback(
-    async (event: WebViewMessageEvent) => {
-      try {
-        const msg = JSON.parse(event.nativeEvent.data) as {
-          type?: string;
-          path?: string;
-          skeleton?: string;
-        };
-        if (msg.type === 'blocked_route') {
-          setNotice(`Intercepted SPA route ${msg.path || ''}`);
-          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        } else if (msg.type === 'structure_dump' && msg.skeleton) {
-          setRepairing(true);
-          try {
-            const newCss = await repairSanitizerSelectors(
-              'instagram',
-              msg.skeleton
-            );
-            setExtraCss(newCss);
-            setNotice('Sanitizer CSS updated from structural scan.');
-            webViewRef.current?.reload();
-          } catch (err) {
-            setNotice(
-              err instanceof Error ? err.message : 'Repair failed.'
-            );
-          } finally {
-            setRepairing(false);
-          }
+  const handleMessage = useCallback(async (event: WebViewMessageEvent) => {
+    try {
+      const msg = JSON.parse(event.nativeEvent.data) as {
+        type?: string;
+        path?: string;
+        skeleton?: string;
+      };
+      if (msg.type === 'blocked_route') {
+        setNotice(`Blocked ${msg.path || '/reels'}`);
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      } else if (msg.type === 'structure_dump' && msg.skeleton) {
+        setRepairing(true);
+        try {
+          const newCss = await repairSanitizerSelectors(
+            'instagram',
+            msg.skeleton
+          );
+          setExtraCss(newCss);
+          setNotice('Sanitizer filters updated.');
+          webViewRef.current?.reload();
+        } catch (err) {
+          setNotice(err instanceof Error ? err.message : 'Repair failed.');
+        } finally {
+          setRepairing(false);
         }
-      } catch {
-        // Ignore non-JSON messages
       }
-    },
-    []
-  );
+    } catch {
+      // Ignore non-JSON messages
+    }
+  }, []);
 
   const triggerRepair = () => {
-    setNotice('Scanning DOM skeleton...');
+    setNotice('Scanning page layout...');
     webViewRef.current?.injectJavaScript(
       'if (window.__soberDumpStructure) window.__soberDumpStructure(); true;'
     );
@@ -117,19 +113,22 @@ export function CleanInstagramScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
-      {/* Minimal 48dp dark top bar */}
       <View style={styles.topBar}>
         <Pressable
           onPress={() => webViewRef.current?.goBack()}
           disabled={!canGoBack}
-          style={[styles.barBtn, !canGoBack && styles.barBtnDisabled]}
+          style={[styles.iconBtn, !canGoBack && styles.disabled]}
           accessibilityRole="button"
         >
-          <Text style={styles.barBtnText}>BACK</Text>
+          <MaterialIcons
+            name="arrow-back"
+            size={22}
+            color={M3_COLORS.onSurface}
+          />
         </Pressable>
 
         <Text style={styles.title} numberOfLines={1}>
-          SOBER // CLEAN IG
+          Clean Instagram
         </Text>
 
         <View style={styles.rightActions}>
@@ -137,31 +136,33 @@ export function CleanInstagramScreen() {
             <Pressable
               onPress={triggerRepair}
               disabled={repairing}
-              style={styles.barBtn}
+              style={styles.iconBtn}
               accessibilityRole="button"
             >
-              <Text style={styles.goldText}>
-                {repairing ? '...' : 'REPAIR'}
-              </Text>
+              <MaterialIcons
+                name="auto-fix-high"
+                size={20}
+                color={M3_COLORS.primary}
+              />
             </Pressable>
           ) : null}
           <Pressable
             onPress={redirectToInbox}
-            style={styles.barBtn}
+            style={styles.pillBtn}
             accessibilityRole="button"
           >
-            <Text style={styles.accentText}>INBOX</Text>
+            <Text style={styles.pillBtnText}>Inbox</Text>
           </Pressable>
         </View>
       </View>
 
       {notice ? (
-        <View style={styles.noticeBar}>
-          <Text style={styles.noticeText} numberOfLines={1}>
+        <View style={styles.snackbar}>
+          <Text style={styles.snackbarText} numberOfLines={1}>
             {notice}
           </Text>
           <Pressable onPress={() => setNotice(null)}>
-            <Text style={styles.dismissText}>OK</Text>
+            <Text style={styles.dismissText}>Dismiss</Text>
           </Pressable>
         </View>
       ) : null}
@@ -189,86 +190,74 @@ export function CleanInstagramScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: M3_COLORS.surface,
   },
   topBar: {
-    height: 48,
-    backgroundColor: COLORS.bg,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
+    height: 56,
+    backgroundColor: M3_COLORS.surface,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
+    gap: 6,
+  },
+  iconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: M3_SHAPE.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  disabled: {
+    opacity: 0.35,
+  },
+  title: {
+    flex: 1,
+    color: M3_COLORS.onSurface,
+    fontSize: 18,
+    fontWeight: '600',
   },
   rightActions: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 4,
   },
-  barBtn: {
-    minWidth: 48,
-    height: 48,
-    paddingHorizontal: 10,
+  pillBtn: {
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.secondaryContainer,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  barBtnDisabled: {
-    opacity: 0.35,
+  pillBtnText: {
+    color: M3_COLORS.onSecondaryContainer,
+    fontSize: 13,
+    fontWeight: '600',
   },
-  barBtnText: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  accentText: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  goldText: {
-    color: COLORS.gold,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  title: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-    flex: 1,
-    textAlign: 'center',
-  },
-  noticeBar: {
-    backgroundColor: COLORS.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.accent,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+  snackbar: {
+    backgroundColor: M3_COLORS.surfaceContainerHigh,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    borderRadius: M3_SHAPE.small,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
-  noticeText: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
+  snackbarText: {
+    color: M3_COLORS.onSurface,
+    fontSize: 13,
     flex: 1,
   },
   dismissText: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-    borderRadius: RADIUS,
-    paddingHorizontal: 6,
+    color: M3_COLORS.primary,
+    fontSize: 13,
+    fontWeight: '600',
   },
   webview: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: M3_COLORS.background,
   },
 });

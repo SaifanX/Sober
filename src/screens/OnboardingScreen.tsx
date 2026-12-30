@@ -7,6 +7,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
   getPermissionStatuses,
@@ -15,30 +16,20 @@ import {
   PermissionStatuses,
 } from '../../modules/guardian-blocker';
 import { TactileButton } from '../components/TactileButton';
-import { COLORS, MONO_FONT, RADIUS } from '../theme/tokens';
+import { M3_COLORS, M3_SHAPE } from '../theme/tokens';
 
 interface OnboardingScreenProps {
-  onAllGatesVerified: () => void;
+  onDone: () => void;
 }
 
-export function OnboardingScreen({ onAllGatesVerified }: OnboardingScreenProps) {
+export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
   const [statuses, setStatuses] = useState<PermissionStatuses>(() =>
     getPermissionStatuses()
   );
 
   const refreshStatuses = useCallback(() => {
-    const next = getPermissionStatuses();
-    setStatuses(next);
-    if (
-      next.accessibility &&
-      next.overlay &&
-      next.usageStats &&
-      next.batteryUnrestricted
-    ) {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      onAllGatesVerified();
-    }
-  }, [onAllGatesVerified]);
+    setStatuses(getPermissionStatuses());
+  }, []);
 
   useEffect(() => {
     refreshStatuses();
@@ -50,6 +41,7 @@ export function OnboardingScreen({ onAllGatesVerified }: OnboardingScreenProps) 
     return () => sub.remove();
   }, [refreshStatuses]);
 
+  const coreReady = statuses.accessibility && statuses.overlay;
   const completedCount = [
     statuses.accessibility,
     statuses.overlay,
@@ -64,158 +56,206 @@ export function OnboardingScreen({ onAllGatesVerified }: OnboardingScreenProps) 
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.header}>
-          <Text style={styles.brand}>SOBER // SETUP GATES</Text>
-          <Text style={styles.progress}>
-            {completedCount} / 4 VERIFIED
-          </Text>
+        <View style={styles.topRow}>
+          <View style={styles.iconCircle}>
+            <MaterialIcons
+              name="verified-user"
+              size={24}
+              color={M3_COLORS.onPrimaryContainer}
+            />
+          </View>
+          <View style={styles.topTextWrap}>
+            <Text style={styles.title}>Shield Permissions</Text>
+            <Text style={styles.subtitle}>
+              {completedCount} of 4 enabled · Core shield requires 2
+            </Text>
+          </View>
         </View>
 
-        <Text style={styles.title}>Mandatory System Permissions</Text>
-        <Text style={styles.lead}>
-          All four Android system gates are required before Sober can enforce
-          0ms native blocking overlays offline.
-        </Text>
-
         {!isNativeBlockerAvailable ? (
-          <View style={styles.warningCard}>
-            <Text style={styles.warningTitle}>NATIVE DEV BUILD REQUIRED</Text>
-            <Text style={styles.warningBody}>
-              GuardianBlocker native module is not linked in this runtime. Build
-              with expo-dev-client / Android prebuild to verify hardware gates.
+          <View style={styles.infoBanner}>
+            <MaterialIcons
+              name="info-outline"
+              size={20}
+              color={M3_COLORS.onTertiaryContainer}
+            />
+            <Text style={styles.infoBannerText}>
+              Native blocker module requires the Android APK build (not Expo Go).
+              You can still explore the app and configure rules now.
             </Text>
           </View>
         ) : null}
 
-        {/* Gate 1: Accessibility */}
+        <Text style={styles.groupHeading}>Required for app blocking</Text>
+
+        {/* 1. Accessibility Service */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Text style={styles.gateTitle}>1. Accessibility Service</Text>
-            <GateBadge ok={statuses.accessibility} />
+            <Text style={styles.cardTitle}>Accessibility Service</Text>
+            <StatusChip granted={statuses.accessibility} />
           </View>
-          <Text style={styles.gateDesc}>
-            Detects blocked foreground apps and browser address bars locally
-            with zero cloud telemetry.
+          <Text style={styles.cardBody}>
+            Detects when a blocked app or URL opens so Sober can show the lock
+            overlay immediately.
           </Text>
-          <View style={styles.guideBox}>
-            <Text style={styles.guideHeading}>
-              ANDROID 13–16 RESTRICTED SETTINGS SEQUENCE
+
+          <View style={styles.helperCard}>
+            <Text style={styles.helperTitle}>
+              Android 13+ Restricted Settings Tip
             </Text>
-            <Text style={styles.guideStep}>
-              1. Tap OPEN ACCESSIBILITY below and tap the disabled Sober toggle.
-            </Text>
-            <Text style={styles.guideStep}>
-              2. Dismiss the "Restricted setting" dialog (this unlocks the menu).
-            </Text>
-            <Text style={styles.guideStep}>
-              3. Tap OPEN APP INFO below, tap the top-right ⋮ menu, choose
-              "Allow restricted settings", then return and enable Sober.
+            <Text style={styles.helperText}>
+              If Sober is greyed out: tap it once, dismiss the Restricted setting
+              dialog, tap App Info below, open the top-right ⋮ menu, choose
+              "Allow restricted settings", then come back and enable Sober.
             </Text>
           </View>
+
           <View style={styles.btnRow}>
             <TactileButton
-              label={statuses.accessibility ? 'VERIFIED' : 'OPEN ACCESSIBILITY'}
-              variant={statuses.accessibility ? 'gold' : 'primary'}
+              label={statuses.accessibility ? 'Enabled' : 'Open Accessibility'}
+              variant={statuses.accessibility ? 'tonal' : 'filled'}
+              icon={statuses.accessibility ? 'check' : 'accessibility-new'}
               onPress={() => openPermissionSettings('accessibility')}
               style={styles.flexBtn}
             />
             <TactileButton
-              label="OPEN APP INFO"
-              variant="secondary"
+              label="App Info"
+              variant="outlined"
+              icon="settings"
               onPress={() => openPermissionSettings('appInfo')}
               style={styles.flexBtn}
             />
           </View>
         </View>
 
-        {/* Gate 2: Display Over Apps */}
+        {/* 2. Display Over Apps */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Text style={styles.gateTitle}>2. Display Over Other Apps</Text>
-            <GateBadge ok={statuses.overlay} />
+            <Text style={styles.cardTitle}>Display Over Other Apps</Text>
+            <StatusChip granted={statuses.overlay} />
           </View>
-          <Text style={styles.gateDesc}>
-            Renders the pitch-black native WindowManager lock overlay directly
-            over distracted apps without clearing their back-stack.
+          <Text style={styles.cardBody}>
+            Lets Sober draw the lock screen cleanly on top of blocked apps
+            without losing your session.
           </Text>
           <TactileButton
-            label={statuses.overlay ? 'VERIFIED' : 'GRANT OVERLAY ACCESS'}
-            variant={statuses.overlay ? 'gold' : 'primary'}
+            label={statuses.overlay ? 'Granted' : 'Allow Overlay'}
+            variant={statuses.overlay ? 'tonal' : 'filled'}
+            icon={statuses.overlay ? 'check' : 'layers'}
             onPress={() => openPermissionSettings('overlay')}
           />
         </View>
 
-        {/* Gate 3: Usage Access */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.gateTitle}>3. Usage Access</Text>
-            <GateBadge ok={statuses.usageStats} />
-          </View>
-          <Text style={styles.gateDesc}>
-            Allows reliable foreground package inspection across OEM launchers
-            and multi-window transitions.
-          </Text>
-          <TactileButton
-            label={statuses.usageStats ? 'VERIFIED' : 'OPEN USAGE ACCESS'}
-            variant={statuses.usageStats ? 'gold' : 'primary'}
-            onPress={() => openPermissionSettings('usageStats')}
-          />
-        </View>
+        <Text style={styles.groupHeading}>Recommended for reliability</Text>
 
-        {/* Gate 4: Unrestricted Battery */}
+        {/* 3. Unrestricted Battery */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Text style={styles.gateTitle}>4. Unrestricted Battery</Text>
-            <GateBadge ok={statuses.batteryUnrestricted} />
+            <Text style={styles.cardTitle}>Unrestricted Battery</Text>
+            <StatusChip granted={statuses.batteryUnrestricted} optional />
           </View>
-          <Text style={styles.gateDesc}>
-            Prevents Android Doze from killing the blocker service mid-session.
+          <Text style={styles.cardBody}>
+            Keeps Android from putting Sober to sleep in the background. On
+            Samsung phones, also add Sober to "Never sleeping apps".
           </Text>
-          <View style={styles.guideBox}>
-            <Text style={styles.guideHeading}>SAMSUNG ONE UI ADDITIONAL STEP</Text>
-            <Text style={styles.guideStep}>
-              Set Apps {'>'} Sober {'>'} Battery {'>'} Unrestricted, AND in
-              Device Care {'>'} Battery {'>'} Background usage limits add Sober
-              to "Never sleeping apps".
-            </Text>
-          </View>
           <View style={styles.btnRow}>
             <TactileButton
               label={
                 statuses.batteryUnrestricted
-                  ? 'VERIFIED'
-                  : 'DISABLE OPTIMIZATION'
+                  ? 'Unrestricted'
+                  : 'Allow Battery'
               }
-              variant={statuses.batteryUnrestricted ? 'gold' : 'primary'}
+              variant={statuses.batteryUnrestricted ? 'tonal' : 'outlined'}
+              icon="battery-charging-full"
               onPress={() => openPermissionSettings('battery')}
               style={styles.flexBtn}
             />
             <TactileButton
-              label="SAMSUNG BATTERY"
-              variant="secondary"
+              label="Samsung Care"
+              variant="outlined"
               onPress={() => openPermissionSettings('samsungBattery')}
               style={styles.flexBtn}
             />
           </View>
         </View>
 
-        <TactileButton
-          label="RE-VERIFY ALL GATES"
-          variant="secondary"
-          onPress={refreshStatuses}
-          haptic="medium"
-          style={styles.verifyBtn}
-        />
+        {/* 4. Usage Access */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Usage Access</Text>
+            <StatusChip granted={statuses.usageStats} optional />
+          </View>
+          <Text style={styles.cardBody}>
+            Helps verify foreground app switches across custom launchers.
+          </Text>
+          <TactileButton
+            label={statuses.usageStats ? 'Granted' : 'Open Usage Access'}
+            variant={statuses.usageStats ? 'tonal' : 'outlined'}
+            icon="query-stats"
+            onPress={() => openPermissionSettings('usageStats')}
+          />
+        </View>
+
+        <View style={styles.bottomActions}>
+          <TactileButton
+            label="Refresh Status"
+            variant="tonal"
+            icon="refresh"
+            onPress={() => {
+              refreshStatuses();
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            }}
+          />
+          <TactileButton
+            label={coreReady ? 'Continue to Sober' : 'Skip for Now'}
+            variant={coreReady ? 'filled' : 'text'}
+            icon={coreReady ? 'arrow-forward' : undefined}
+            onPress={() => {
+              if (coreReady) {
+                void Haptics.notificationAsync(
+                  Haptics.NotificationFeedbackType.Success
+                );
+              }
+              onDone();
+            }}
+          />
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-function GateBadge({ ok }: { ok: boolean }) {
+function StatusChip({
+  granted,
+  optional = false,
+}: {
+  granted: boolean;
+  optional?: boolean;
+}) {
   return (
-    <View style={[styles.badge, ok ? styles.badgeOk : styles.badgePending]}>
-      <Text style={[styles.badgeText, ok ? styles.badgeTextOk : styles.badgeTextPending]}>
-        {ok ? 'PASS' : 'LOCKED'}
+    <View
+      style={[
+        styles.chip,
+        granted
+          ? styles.chipGranted
+          : optional
+            ? styles.chipOptional
+            : styles.chipMissing,
+      ]}
+    >
+      <Text
+        style={[
+          styles.chipText,
+          {
+            color: granted
+              ? M3_COLORS.onSuccessContainer
+              : optional
+                ? M3_COLORS.onSurfaceVariant
+                : M3_COLORS.onTertiaryContainer,
+          },
+        ]}
+      >
+        {granted ? 'Active' : optional ? 'Optional' : 'Required'}
       </Text>
     </View>
   );
@@ -224,71 +264,69 @@ function GateBadge({ ok }: { ok: boolean }) {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: M3_COLORS.background,
   },
   scroll: {
     flex: 1,
   },
   content: {
-    padding: 16,
+    padding: 20,
     paddingBottom: 40,
     gap: 14,
   },
-  header: {
+  topRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-  },
-  brand: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 1,
-  },
-  progress: {
-    color: COLORS.gold,
-    fontFamily: MONO_FONT,
-    fontSize: 12,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  title: {
-    color: COLORS.text,
-    fontSize: 22,
-    fontWeight: '700',
-  },
-  lead: {
-    color: COLORS.muted,
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  warningCard: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.accent,
-    borderRadius: RADIUS,
-    padding: 14,
-  },
-  warningTitle: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 12,
-    fontWeight: '700',
+    gap: 14,
     marginBottom: 4,
   },
-  warningBody: {
-    color: COLORS.text,
+  iconCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.primaryContainer,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topTextWrap: {
+    flex: 1,
+  },
+  title: {
+    color: M3_COLORS.onSurface,
+    fontSize: 24,
+    fontWeight: '700',
+  },
+  subtitle: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 13,
+    marginTop: 2,
+  },
+  infoBanner: {
+    backgroundColor: M3_COLORS.tertiaryContainer,
+    borderRadius: M3_SHAPE.medium,
+    padding: 14,
+    flexDirection: 'row',
+    gap: 10,
+    alignItems: 'flex-start',
+  },
+  infoBannerText: {
+    flex: 1,
+    color: M3_COLORS.onTertiaryContainer,
     fontSize: 13,
     lineHeight: 18,
   },
+  groupHeading: {
+    color: M3_COLORS.primary,
+    fontSize: 13,
+    fontWeight: '700',
+    marginTop: 6,
+    marginLeft: 4,
+  },
   card: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    padding: 16,
-    gap: 10,
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderRadius: M3_SHAPE.large,
+    padding: 18,
+    gap: 12,
   },
   cardHeader: {
     flexDirection: 'row',
@@ -296,71 +334,61 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  gateTitle: {
-    color: COLORS.text,
-    fontSize: 15,
-    fontWeight: '700',
+  cardTitle: {
+    color: M3_COLORS.onSurface,
+    fontSize: 17,
+    fontWeight: '600',
     flex: 1,
     minWidth: 0,
   },
-  badge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: RADIUS,
-    borderWidth: 1,
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: M3_SHAPE.full,
   },
-  badgeOk: {
-    backgroundColor: COLORS.gold,
-    borderColor: COLORS.gold,
+  chipGranted: {
+    backgroundColor: M3_COLORS.successContainer,
   },
-  badgePending: {
-    backgroundColor: COLORS.bg,
-    borderColor: COLORS.border,
+  chipOptional: {
+    backgroundColor: M3_COLORS.surfaceContainerHigh,
   },
-  badgeText: {
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
+  chipMissing: {
+    backgroundColor: M3_COLORS.tertiaryContainer,
   },
-  badgeTextOk: {
-    color: COLORS.onAccent,
+  chipText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
-  badgeTextPending: {
-    color: COLORS.muted,
-  },
-  gateDesc: {
-    color: COLORS.text,
+  cardBody: {
+    color: M3_COLORS.onSurfaceVariant,
     fontSize: 13,
-    lineHeight: 18,
+    lineHeight: 19,
   },
-  guideBox: {
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
+  helperCard: {
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.medium,
     padding: 12,
     gap: 4,
   },
-  guideHeading: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-    marginBottom: 2,
+  helperTitle: {
+    color: M3_COLORS.primary,
+    fontSize: 12,
+    fontWeight: '600',
   },
-  guideStep: {
-    color: COLORS.text,
+  helperText: {
+    color: M3_COLORS.onSurfaceVariant,
     fontSize: 12,
     lineHeight: 17,
   },
   btnRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 10,
   },
   flexBtn: {
     flex: 1,
   },
-  verifyBtn: {
-    marginTop: 6,
+  bottomActions: {
+    gap: 10,
+    marginTop: 8,
   },
 });

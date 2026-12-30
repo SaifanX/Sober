@@ -14,15 +14,24 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
+import { MaterialIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { COLORS, MONO_FONT, RADIUS } from '../theme/tokens';
+import { M3_COLORS, M3_SHAPE, SANS_FONT } from '../theme/tokens';
 
 const PRESS_EASING = Easing.bezier(0.23, 1, 0.32, 1);
+
+export type M3ButtonVariant =
+  | 'filled'
+  | 'tonal'
+  | 'outlined'
+  | 'tertiary'
+  | 'text';
 
 interface TactileButtonProps {
   label: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary' | 'gold' | 'ghost';
+  variant?: M3ButtonVariant;
+  icon?: keyof typeof MaterialIcons.glyphMap;
   disabled?: boolean;
   haptic?: 'light' | 'medium' | 'success' | 'none';
   style?: StyleProp<ViewStyle>;
@@ -34,7 +43,8 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 export function TactileButton({
   label,
   onPress,
-  variant = 'secondary',
+  variant = 'tonal',
+  icon,
   disabled = false,
   haptic = 'light',
   style,
@@ -72,32 +82,45 @@ export function TactileButton({
     onPress();
   };
 
+  const contentColor =
+    variant === 'filled'
+      ? M3_COLORS.onPrimary
+      : variant === 'tertiary'
+        ? M3_COLORS.onTertiaryContainer
+        : variant === 'tonal'
+          ? M3_COLORS.onSecondaryContainer
+          : M3_COLORS.primary;
+
   return (
     <AnimatedPressable
       onPress={handlePress}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       disabled={disabled}
+      android_ripple={{ color: 'rgba(255,255,255,0.12)' }}
       accessibilityRole="button"
       style={[
         styles.base,
-        variant === 'primary' && styles.primary,
-        variant === 'gold' && styles.gold,
-        variant === 'secondary' && styles.secondary,
-        variant === 'ghost' && styles.ghost,
+        variant === 'filled' && styles.filled,
+        variant === 'tonal' && styles.tonal,
+        variant === 'tertiary' && styles.tertiary,
+        variant === 'outlined' && styles.outlined,
+        variant === 'text' && styles.textBtn,
         disabled && styles.disabled,
         animatedStyle,
         style,
       ]}
     >
+      {icon ? (
+        <MaterialIcons
+          name={icon}
+          size={18}
+          color={contentColor}
+          style={styles.icon}
+        />
+      ) : null}
       <Text
-        style={[
-          styles.textBase,
-          (variant === 'primary' || variant === 'gold') && styles.textOnSolid,
-          variant === 'secondary' && styles.textSecondary,
-          variant === 'ghost' && styles.textGhost,
-          textStyle,
-        ]}
+        style={[styles.label, { color: contentColor }, textStyle]}
         numberOfLines={1}
       >
         {label}
@@ -109,46 +132,42 @@ export function TactileButton({
 const styles = StyleSheet.create({
   base: {
     minHeight: 48,
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingVertical: 12,
-    borderRadius: RADIUS,
+    borderRadius: M3_SHAPE.full,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    overflow: 'hidden',
   },
-  primary: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
+  filled: {
+    backgroundColor: M3_COLORS.primary,
   },
-  gold: {
-    backgroundColor: COLORS.gold,
-    borderColor: COLORS.gold,
+  tonal: {
+    backgroundColor: M3_COLORS.secondaryContainer,
   },
-  secondary: {
-    backgroundColor: COLORS.surface,
-    borderColor: COLORS.border,
+  tertiary: {
+    backgroundColor: M3_COLORS.tertiaryContainer,
   },
-  ghost: {
+  outlined: {
     backgroundColor: 'transparent',
-    borderColor: 'transparent',
+    borderWidth: 1,
+    borderColor: M3_COLORS.outline,
+  },
+  textBtn: {
+    backgroundColor: 'transparent',
+    paddingHorizontal: 12,
   },
   disabled: {
-    opacity: 0.45,
+    opacity: 0.42,
   },
-  textBase: {
-    fontFamily: MONO_FONT,
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 0.6,
+  icon: {
+    marginRight: 8,
   },
-  textOnSolid: {
-    color: COLORS.onAccent,
-  },
-  textSecondary: {
-    color: COLORS.text,
-  },
-  textGhost: {
-    color: COLORS.muted,
+  label: {
+    fontFamily: SANS_FONT,
+    fontSize: 14,
+    fontWeight: '600',
+    letterSpacing: 0.1,
   },
 });

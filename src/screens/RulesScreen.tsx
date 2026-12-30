@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
+import { MaterialIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
   FrictionMode,
@@ -32,7 +33,7 @@ import {
   upsertBlockedPackage,
   upsertBlockedUrl,
 } from '../db/database';
-import { COLORS, MONO_FONT, RADIUS } from '../theme/tokens';
+import { M3_COLORS, M3_SHAPE } from '../theme/tokens';
 
 const SUGGESTED_PACKAGES: InstalledAppInfo[] = [
   { label: 'Instagram', packageName: 'com.instagram.android' },
@@ -66,9 +67,7 @@ export function RulesScreen() {
   useFocusEffect(
     useCallback(() => {
       reload();
-      void getInstalledApps().then((apps) => {
-        setInstalledApps(apps);
-      });
+      void getInstalledApps().then(setInstalledApps);
     }, [reload])
   );
 
@@ -157,7 +156,7 @@ export function RulesScreen() {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       reload();
     } catch {
-      // Non-fatal fallback keeps deterministic sentence intact
+      // Keep existing deterministic phrase intact
     } finally {
       setPoolLoading(false);
     }
@@ -212,70 +211,66 @@ export function RulesScreen() {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.header}>RULES & ENFORCEMENT</Text>
+        <Text style={styles.screenTitle}>Blocking Rules</Text>
 
-        {/* Friction Mode Selector */}
+        {/* M3 Segmented Lock Mode */}
         <View style={styles.card}>
-          <Text style={styles.sectionEyebrow}>BLOCKING MODE</Text>
-          <View style={styles.modeRow}>
+          <Text style={styles.cardTitle}>Lock Style</Text>
+          <View style={styles.segmentedBar}>
             <Pressable
               onPress={() => handleSelectMode('friction')}
               style={[
-                styles.modeOption,
+                styles.segment,
                 snapshot.settings.frictionMode === 'friction' &&
-                  styles.modeOptionActive,
+                  styles.segmentSelected,
               ]}
             >
+              {snapshot.settings.frictionMode === 'friction' ? (
+                <MaterialIcons
+                  name="check"
+                  size={16}
+                  color={M3_COLORS.onSecondaryContainer}
+                />
+              ) : null}
               <Text
                 style={[
-                  styles.modeTitle,
+                  styles.segmentText,
                   snapshot.settings.frictionMode === 'friction' &&
-                    styles.modeTitleActive,
+                    styles.segmentTextSelected,
                 ]}
               >
-                FRICTION GATE
-              </Text>
-              <Text
-                style={[
-                  styles.modeSub,
-                  snapshot.settings.frictionMode === 'friction' &&
-                    styles.modeSubActive,
-                ]}
-              >
-                20+ word exact type · 5m grace
+                Friction Gate
               </Text>
             </Pressable>
 
             <Pressable
               onPress={() => handleSelectMode('hard_lock')}
               style={[
-                styles.modeOption,
+                styles.segment,
                 snapshot.settings.frictionMode === 'hard_lock' &&
-                  styles.modeOptionActive,
+                  styles.segmentSelected,
               ]}
             >
+              {snapshot.settings.frictionMode === 'hard_lock' ? (
+                <MaterialIcons
+                  name="check"
+                  size={16}
+                  color={M3_COLORS.onSecondaryContainer}
+                />
+              ) : null}
               <Text
                 style={[
-                  styles.modeTitle,
+                  styles.segmentText,
                   snapshot.settings.frictionMode === 'hard_lock' &&
-                    styles.modeTitleActive,
+                    styles.segmentTextSelected,
                 ]}
               >
-                HARD LOCK
-              </Text>
-              <Text
-                style={[
-                  styles.modeSub,
-                  snapshot.settings.frictionMode === 'hard_lock' &&
-                    styles.modeSubActive,
-                ]}
-              >
-                Return Home only · No unlock
+                Hard Lock
               </Text>
             </Pressable>
           </View>
 
-          <Text style={styles.fieldLabel}>UNLOCK SENTENCE</Text>
+          <Text style={styles.fieldLabel}>Unlock Phrase (Friction Gate)</Text>
           <TextInput
             value={sentenceDraft}
             onChangeText={setSentenceDraft}
@@ -286,71 +281,81 @@ export function RulesScreen() {
               }
             }}
             multiline
-            placeholderTextColor={COLORS.muted}
+            placeholderTextColor={M3_COLORS.outline}
             style={styles.sentenceInput}
           />
 
           {hasAiKey ? (
-            <View style={styles.modeRow}>
+            <View style={styles.row}>
               <TactileButton
-                label={poolLoading ? 'GENERATING...' : 'AI POOL (12)'}
-                variant="secondary"
+                label={poolLoading ? 'Generating...' : 'Generate AI Pool (12)'}
+                variant="tonal"
+                icon="auto-awesome"
                 disabled={poolLoading}
                 onPress={() => void handleGeneratePool()}
                 style={styles.flexBtn}
               />
               {snapshot.settings.aiSentencePool.length > 0 ? (
                 <TactileButton
-                  label={`ROTATE (${snapshot.settings.aiSentencePool.length})`}
-                  variant="gold"
+                  label={`Rotate (${snapshot.settings.aiSentencePool.length})`}
+                  variant="outlined"
                   onPress={handleRotatePool}
-                  style={styles.flexBtn}
                 />
               ) : null}
             </View>
           ) : null}
         </View>
 
-        {/* Anti-Bypass Unmapped Browsers */}
-        <View style={styles.switchCard}>
-          <View style={styles.switchTextWrap}>
-            <Text style={styles.rowTitle}>Block Unmapped Browsers</Text>
-            <Text style={styles.rowSub}>
-              Blocks Firefox, Brave, Opera, Edge, Samsung Internet & DuckDuckGo
-              during active Focus Sessions.
-            </Text>
+        {/* Unmapped Browsers */}
+        <View style={styles.card}>
+          <View style={styles.switchRow}>
+            <View style={styles.switchTextWrap}>
+              <Text style={styles.cardTitle}>Block Alternate Browsers</Text>
+              <Text style={styles.cardSubtitle}>
+                Pauses Firefox, Brave, Opera, Edge, Samsung Internet & DuckDuckGo
+                during active focus sessions.
+              </Text>
+            </View>
+            <Switch
+              value={snapshot.settings.blockUnmappedBrowsers}
+              onValueChange={(val) => {
+                setSetting('block_unmapped_browsers', val ? '1' : '0');
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                reload();
+              }}
+              trackColor={{
+                false: M3_COLORS.surfaceContainerHighest,
+                true: M3_COLORS.primary,
+              }}
+              thumbColor={
+                snapshot.settings.blockUnmappedBrowsers
+                  ? M3_COLORS.onPrimary
+                  : M3_COLORS.outline
+              }
+              style={styles.switchControl}
+            />
           </View>
-          <Switch
-            value={snapshot.settings.blockUnmappedBrowsers}
-            onValueChange={(val) => {
-              setSetting('block_unmapped_browsers', val ? '1' : '0');
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              reload();
-            }}
-            trackColor={{ false: '#1E293B', true: COLORS.accent }}
-            thumbColor={
-              snapshot.settings.blockUnmappedBrowsers
-                ? COLORS.onAccent
-                : COLORS.text
-            }
-            style={styles.switchControl}
-          />
         </View>
 
-        {/* Optional BYOK Natural-Language Rule Builder */}
+        {/* Optional BYOK AI Rule Assistant */}
         {hasAiKey ? (
           <View style={styles.card}>
-            <Text style={styles.sectionEyebrow}>BYOK RULE BUILDER</Text>
+            <Text style={styles.cardTitle}>AI Rule Assistant</Text>
+            <Text style={styles.cardSubtitle}>
+              Describe what you want blocked and review matched apps before
+              applying.
+            </Text>
             <TextInput
               value={nlPrompt}
               onChangeText={setNlPrompt}
               placeholder='e.g. "Block short-form video and shopping apps"'
-              placeholderTextColor={COLORS.muted}
+              placeholderTextColor={M3_COLORS.outline}
               style={styles.input}
             />
             <TactileButton
-              label={nlLoading ? 'MAPPING...' : 'PROPOSE RULES'}
-              variant="secondary"
+              label={nlLoading ? 'Mapping...' : 'Suggest Rules'}
+              variant="tonal"
+              icon="auto-awesome"
               disabled={nlLoading || !nlPrompt.trim()}
               onPress={() => void handleBuildRulesFromNl()}
             />
@@ -361,15 +366,15 @@ export function RulesScreen() {
                 <Text style={styles.diffItems}>
                   Apps:{' '}
                   {proposedDiff.packagesToBlock
-                    .map((p) => p.packageName)
+                    .map((p) => p.label)
                     .join(', ') || 'None'}
                 </Text>
                 <Text style={styles.diffItems}>
                   URLs: {proposedDiff.urlPatternsToBlock.join(', ') || 'None'}
                 </Text>
                 <TactileButton
-                  label="APPLY DIFF"
-                  variant="primary"
+                  label="Apply Suggested Rules"
+                  variant="filled"
                   onPress={applyProposedDiff}
                   haptic="none"
                 />
@@ -378,9 +383,9 @@ export function RulesScreen() {
           </View>
         ) : null}
 
-        {/* URL Blacklist Manager */}
+        {/* Blocked URLs */}
         <View style={styles.card}>
-          <Text style={styles.sectionEyebrow}>BLOCKED URLS & PATHS</Text>
+          <Text style={styles.cardTitle}>Blocked URLs & Paths</Text>
           <View style={styles.addRow}>
             <TextInput
               value={urlInput}
@@ -388,13 +393,13 @@ export function RulesScreen() {
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="e.g. m.youtube.com/shorts"
-              placeholderTextColor={COLORS.muted}
+              placeholderTextColor={M3_COLORS.outline}
               style={[styles.input, styles.flexInput]}
               onSubmitEditing={handleAddUrl}
             />
             <TactileButton
-              label="ADD"
-              variant="primary"
+              label="Add"
+              variant="filled"
               onPress={handleAddUrl}
               haptic="none"
             />
@@ -419,7 +424,11 @@ export function RulesScreen() {
                 style={styles.deleteBtn}
                 accessibilityRole="button"
               >
-                <Text style={styles.deleteText}>DEL</Text>
+                <MaterialIcons
+                  name="delete-outline"
+                  size={20}
+                  color={M3_COLORS.error}
+                />
               </Pressable>
               <Switch
                 value={item.enabled}
@@ -427,24 +436,29 @@ export function RulesScreen() {
                   upsertBlockedUrl(item.pattern, val);
                   reload();
                 }}
-                trackColor={{ false: '#1E293B', true: COLORS.accent }}
-                thumbColor={item.enabled ? COLORS.onAccent : COLORS.text}
+                trackColor={{
+                  false: M3_COLORS.surfaceContainerHighest,
+                  true: M3_COLORS.primary,
+                }}
+                thumbColor={
+                  item.enabled ? M3_COLORS.onPrimary : M3_COLORS.outline
+                }
                 style={styles.switchControl}
               />
             </View>
           ))}
         </View>
 
-        {/* Installed App Picker */}
+        {/* Installed Apps */}
         <View style={styles.card}>
-          <Text style={styles.sectionEyebrow}>INSTALLED APPS</Text>
+          <Text style={styles.cardTitle}>Installed Apps</Text>
           <TextInput
             value={appFilter}
             onChangeText={setAppFilter}
             autoCapitalize="none"
             autoCorrect={false}
-            placeholder="Filter by app name or package..."
-            placeholderTextColor={COLORS.muted}
+            placeholder="Search apps or package names..."
+            placeholderTextColor={M3_COLORS.outline}
             style={styles.input}
           />
 
@@ -467,8 +481,13 @@ export function RulesScreen() {
                 <Switch
                   value={isBlocked}
                   onValueChange={(val) => handleTogglePackage(app, val)}
-                  trackColor={{ false: '#1E293B', true: COLORS.accent }}
-                  thumbColor={isBlocked ? COLORS.onAccent : COLORS.text}
+                  trackColor={{
+                    false: M3_COLORS.surfaceContainerHighest,
+                    true: M3_COLORS.primary,
+                  }}
+                  thumbColor={
+                    isBlocked ? M3_COLORS.onPrimary : M3_COLORS.outline
+                  }
                   style={styles.switchControl}
                 />
               </View>
@@ -483,101 +502,87 @@ export function RulesScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: M3_COLORS.background,
   },
   scroll: {
     flex: 1,
   },
   content: {
-    padding: 16,
+    padding: 18,
     paddingBottom: 36,
-    gap: 12,
+    gap: 14,
   },
-  header: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 18,
+  screenTitle: {
+    color: M3_COLORS.onSurface,
+    fontSize: 26,
     fontWeight: '700',
-    letterSpacing: 1,
   },
   card: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderRadius: M3_SHAPE.large,
+    padding: 18,
+    gap: 12,
+  },
+  cardTitle: {
+    color: M3_COLORS.onSurface,
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  cardSubtitle: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  segmentedBar: {
+    flexDirection: 'row',
+    borderRadius: M3_SHAPE.full,
     borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    padding: 16,
-    gap: 10,
+    borderColor: M3_COLORS.outline,
+    overflow: 'hidden',
   },
-  sectionEyebrow: {
-    color: COLORS.muted,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.8,
+  segment: {
+    flex: 1,
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: M3_COLORS.surface,
   },
-  modeRow: {
+  segmentSelected: {
+    backgroundColor: M3_COLORS.secondaryContainer,
+  },
+  segmentText: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  segmentTextSelected: {
+    color: M3_COLORS.onSecondaryContainer,
+  },
+  fieldLabel: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  sentenceInput: {
+    minHeight: 74,
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.medium,
+    padding: 12,
+    color: M3_COLORS.onSurface,
+    fontSize: 13,
+    lineHeight: 19,
+    textAlignVertical: 'top',
+  },
+  row: {
     flexDirection: 'row',
     gap: 8,
   },
   flexBtn: {
     flex: 1,
   },
-  modeOption: {
-    flex: 1,
-    minHeight: 60,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    backgroundColor: COLORS.bg,
-    padding: 10,
-    justifyContent: 'center',
-    gap: 2,
-  },
-  modeOptionActive: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
-  },
-  modeTitle: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  modeTitleActive: {
-    color: COLORS.onAccent,
-  },
-  modeSub: {
-    color: COLORS.muted,
-    fontSize: 11,
-  },
-  modeSubActive: {
-    color: COLORS.onAccent,
-  },
-  fieldLabel: {
-    color: COLORS.muted,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 4,
-  },
-  sentenceInput: {
-    minHeight: 72,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 12,
-    padding: 10,
-    textAlignVertical: 'top',
-  },
-  switchCard: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    padding: 16,
+  switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
@@ -585,7 +590,7 @@ const styles = StyleSheet.create({
   switchTextWrap: {
     flex: 1,
     minWidth: 0,
-    gap: 4,
+    gap: 3,
   },
   switchControl: {
     flexShrink: 0,
@@ -597,14 +602,11 @@ const styles = StyleSheet.create({
   },
   input: {
     minHeight: 48,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 13,
-    paddingHorizontal: 12,
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.medium,
+    color: M3_COLORS.onSurface,
+    fontSize: 14,
+    paddingHorizontal: 14,
   },
   flexInput: {
     flex: 1,
@@ -616,7 +618,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 10,
     borderTopWidth: 1,
-    borderTopColor: COLORS.border,
+    borderTopColor: M3_COLORS.outlineVariant,
     minHeight: 52,
   },
   itemTextWrap: {
@@ -625,53 +627,38 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   rowTitle: {
-    color: COLORS.text,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  rowSub: {
-    color: COLORS.muted,
-    fontSize: 12,
-    lineHeight: 17,
+    color: M3_COLORS.onSurface,
+    fontSize: 15,
+    fontWeight: '500',
   },
   pkgText: {
-    color: COLORS.muted,
-    fontFamily: MONO_FONT,
+    color: M3_COLORS.onSurfaceVariant,
     fontSize: 12,
   },
   deleteBtn: {
-    minHeight: 48,
-    minWidth: 48,
+    width: 44,
+    height: 44,
+    borderRadius: M3_SHAPE.full,
     justifyContent: 'center',
     alignItems: 'center',
     flexShrink: 0,
   },
-  deleteText: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-  },
   diffBox: {
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.gold,
-    borderRadius: RADIUS,
-    padding: 12,
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.medium,
+    padding: 14,
     gap: 8,
   },
   diffRationale: {
-    color: COLORS.text,
-    fontSize: 12,
+    color: M3_COLORS.onSurface,
+    fontSize: 13,
   },
   diffItems: {
-    color: COLORS.gold,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
+    color: M3_COLORS.primary,
+    fontSize: 12,
   },
   errorText: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
+    color: M3_COLORS.error,
+    fontSize: 12,
   },
 });

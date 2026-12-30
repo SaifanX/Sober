@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AppState,
+  Pressable,
   ScrollView,
   StyleSheet,
   Switch,
@@ -10,10 +11,13 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { MaterialIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
   getInterceptCountToday,
   getInterceptEventsToday,
+  getPermissionStatuses,
+  PermissionStatuses,
 } from '../../modules/guardian-blocker';
 import {
   generateDailyPatternMirror,
@@ -27,7 +31,11 @@ import {
   GuardianStateSnapshot,
   setSetting,
 } from '../db/database';
-import { COLORS, MONO_FONT, RADIUS } from '../theme/tokens';
+import { M3_COLORS, M3_SHAPE } from '../theme/tokens';
+
+interface DashboardScreenProps {
+  onOpenPermissions: () => void;
+}
 
 function formatCountdown(msRemaining: number): string {
   if (msRemaining <= 0) return '00:00:00';
@@ -38,10 +46,13 @@ function formatCountdown(msRemaining: number): string {
   return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
-export function DashboardScreen() {
+export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   const navigation = useNavigation<any>();
   const [snapshot, setSnapshot] = useState<GuardianStateSnapshot>(() =>
     getGuardianSnapshot()
+  );
+  const [permissions, setPermissions] = useState<PermissionStatuses>(() =>
+    getPermissionStatuses()
   );
   const [interceptsToday, setInterceptsToday] = useState<number>(() =>
     getInterceptCountToday()
@@ -60,6 +71,7 @@ export function DashboardScreen() {
     setSnapshot(next);
     setFocusLabelInput(next.settings.focusLabel);
     setInterceptsToday(getInterceptCountToday());
+    setPermissions(getPermissionStatuses());
     void getStoredApiKey().then((k) => setHasAiKey(Boolean(k)));
   }, []);
 
@@ -78,10 +90,7 @@ export function DashboardScreen() {
     return () => sub.remove();
   }, [reloadState]);
 
-  const remainingMs = Math.max(
-    0,
-    snapshot.settings.focusEndEpochMs - nowMs
-  );
+  const remainingMs = Math.max(0, snapshot.settings.focusEndEpochMs - nowMs);
   const isFocusActive = remainingMs > 0;
 
   useEffect(() => {
@@ -101,9 +110,10 @@ export function DashboardScreen() {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     reloadState();
 
-    // Subtly refresh pre-cached friction sentences in background if BYOK key is set
     if (hasAiKey) {
-      void generateDynamicFrictionPool(cleanLabel).then(() => reloadState()).catch(() => {});
+      void generateDynamicFrictionPool(cleanLabel)
+        .then(() => reloadState())
+        .catch(() => {});
     }
   };
 
@@ -131,13 +141,15 @@ export function DashboardScreen() {
       reloadState();
     } catch (err) {
       setMirrorError(
-        err instanceof Error ? err.message : 'Failed to generate pattern mirror.'
+        err instanceof Error ? err.message : 'Unable to generate insight.'
       );
     } finally {
       setMirrorLoading(false);
     }
   };
 
+  const corePermissionsMissing =
+    !permissions.accessibility || !permissions.overlay;
   const activePackageCount = snapshot.packages.filter((p) => p.enabled).length;
   const activeUrlCount = snapshot.urls.filter((u) => u.enabled).length;
 
@@ -148,106 +160,183 @@ export function DashboardScreen() {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.topHeader}>
-          <View>
-            <Text style={styles.brand}>SOBER</Text>
-            <Text style={styles.subBrand}>
-              {activePackageCount} APPS · {activeUrlCount} URLS ARMED
+        {/* M3 Top App Bar */}
+        <View style={styles.topBar}>
+          <View style={styles.brandGroup}>
+            <Text style={styles.appTitle}>Sober</Text>
+            <Text style={styles.appSubtitle}>
+              {activePackageCount} apps · {activeUrlCount} URLs guarded
             </Text>
           </View>
-          <TactileButton
-            label={hasAiKey ? 'AI: BYOK ON' : 'AI: OFF'}
-            variant={hasAiKey ? 'gold' : 'secondary'}
-            onPress={() => setAiModalVisible(true)}
-            style={styles.aiPill}
-          />
+
+          <View style={styles.topActions}>
+            <Pressable
+              onPress={() => setAiModalVisible(true)}
+              style={[
+                styles.aiChip,
+                hasAiKey ? styles.aiChipActive : styles.aiChipIdle,
+              ]}
+              accessibilityRole="button"
+            >
+              <MaterialIcons
+                name="auto-awesome"
+                size={16}
+                color={
+                  hasAiKey
+                    ? M3_COLORS.onPrimaryContainer
+                    : M3_COLORS.onSurfaceVariant
+                }
+              />
+              <Text
+                style={[
+                  styles.aiChipText,
+                  hasAiKey && { color: M3_COLORS.onPrimaryContainer },
+                ]}
+                numberOfLines={1}
+              >
+                {hasAiKey ? snapshot.settings.aiModel : 'AI Key'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={onOpenPermissions}
+              style={styles.iconButton}
+              accessibilityRole="button"
+            >
+              <MaterialIcons
+                name={corePermissionsMissing ? 'gpp-maybe' : 'verified-user'}
+                size={22}
+                color={
+                  corePermissionsMissing
+                    ? M3_COLORS.tertiary
+                    : M3_COLORS.primary
+                }
+              />
+            </Pressable>
+          </View>
         </View>
 
-        {/* Lock Status Strip */}
+        {/* Non-blocking Permissions Prompt */}
+        {corePermissionsMissing ? (
+          <Pressable
+            onPress={onOpenPermissions}
+            style={styles.setupBanner}
+            accessibilityRole="button"
+          >
+            <MaterialIcons
+              name="shield"
+              size={22}
+              color={M3_COLORS.onTertiaryContainer}
+            />
+            <View style={styles.setupTextWrap}>
+              <Text style={styles.setupTitle}>Finish shield permissions</Text>
+              <Text style={styles.setupBody}>
+                Enable Accessibility & Overlay so Sober can block apps in 0ms.
+              </Text>
+            </View>
+            <MaterialIcons
+              name="chevron-right"
+              size={22}
+              color={M3_COLORS.onTertiaryContainer}
+            />
+          </Pressable>
+        ) : null}
+
+        {/* Hero Focus Card */}
         <View
           style={[
-            styles.statusStrip,
-            isFocusActive ? styles.statusStripFocus : styles.statusStripIdle,
+            styles.heroCard,
+            isFocusActive && styles.heroCardActive,
           ]}
         >
-          <View style={styles.statusRow}>
-            <Text
+          <View style={styles.heroHeader}>
+            <View
               style={[
-                styles.statusBadge,
-                { color: isFocusActive ? COLORS.accent : COLORS.gold },
+                styles.statusPill,
+                isFocusActive
+                  ? styles.statusPillActive
+                  : styles.statusPillReady,
               ]}
             >
-              {isFocusActive ? 'FOCUS SESSION ACTIVE' : 'BASELINE SHIELD ARMED'}
-            </Text>
-            <Text style={styles.modeTag}>
+              <MaterialIcons
+                name={isFocusActive ? 'bolt' : 'shield'}
+                size={15}
+                color={
+                  isFocusActive
+                    ? M3_COLORS.onPrimaryContainer
+                    : M3_COLORS.onSecondaryContainer
+                }
+              />
+              <Text
+                style={[
+                  styles.statusPillText,
+                  isFocusActive && { color: M3_COLORS.onPrimaryContainer },
+                ]}
+              >
+                {isFocusActive ? 'Focus Session Active' : 'Shield Armed'}
+              </Text>
+            </View>
+
+            <Text style={styles.modeLabel}>
               {snapshot.settings.frictionMode === 'hard_lock'
-                ? 'HARD LOCK'
-                : 'FRICTION GATE'}
+                ? 'Hard Lock'
+                : 'Friction Gate'}
             </Text>
           </View>
-          <Text style={styles.timerValue}>
-            {isFocusActive ? formatCountdown(remainingMs) : 'READY'}
+
+          <Text style={styles.heroTimer}>
+            {isFocusActive ? formatCountdown(remainingMs) : 'Ready'}
           </Text>
-          <Text style={styles.statusMeta}>
+          <Text style={styles.heroSubtext}>
             {isFocusActive
-              ? `Session: ${snapshot.settings.focusLabel} · Play Store blocked`
-              : 'Always-on native overlay active for selected targets.'}
+              ? `${snapshot.settings.focusLabel} · Play Store & extra browsers locked`
+              : 'Selected apps and URLs are blocked automatically.'}
           </Text>
-        </View>
 
-        {/* Single Intercepts Today Counter */}
-        <View style={styles.counterCard}>
-          <Text style={styles.sectionEyebrow}>INTERCEPTS TODAY</Text>
-          <Text style={styles.counterNumber}>{interceptsToday}</Text>
-          <Text style={styles.counterSub}>
-            Deterministic local intercepts since 00:00
-          </Text>
-        </View>
-
-        {/* Focus Session Starter */}
-        <View style={styles.card}>
-          <Text style={styles.sectionEyebrow}>QUICK FOCUS SESSION</Text>
           <TextInput
             value={focusLabelInput}
             onChangeText={setFocusLabelInput}
             onEndEditing={() =>
               setSetting('focus_label', focusLabelInput.trim() || 'Deep Focus')
             }
-            placeholder="Session label (e.g. Exam Prep)"
-            placeholderTextColor={COLORS.muted}
-            style={styles.labelInput}
+            placeholder="What are you focusing on?"
+            placeholderTextColor={M3_COLORS.outline}
+            style={styles.sessionInput}
           />
+
           <View style={styles.presetRow}>
             <TactileButton
-              label="25M"
-              variant="primary"
+              label="25 min"
+              variant="filled"
               onPress={() => startFocusSession(25)}
               haptic="none"
               style={styles.presetBtn}
             />
             <TactileButton
-              label="1H"
-              variant="primary"
+              label="1 hr"
+              variant="filled"
               onPress={() => startFocusSession(60)}
               haptic="none"
               style={styles.presetBtn}
             />
             <TactileButton
-              label="3H"
-              variant="primary"
+              label="3 hr"
+              variant="filled"
               onPress={() => startFocusSession(180)}
               haptic="none"
               style={styles.presetBtn}
             />
           </View>
+
           {isFocusActive ? (
             <TactileButton
               label={
                 snapshot.settings.strictMode
-                  ? 'STRICT MODE LOCKED'
-                  : 'END FOCUS SESSION'
+                  ? 'Strict Mode Locked'
+                  : 'End Session'
               }
-              variant="secondary"
+              variant="outlined"
+              icon={snapshot.settings.strictMode ? 'lock' : 'stop'}
               disabled={snapshot.settings.strictMode}
               onPress={endFocusSession}
               haptic="none"
@@ -255,69 +344,106 @@ export function DashboardScreen() {
           ) : null}
         </View>
 
-        {/* Strict Mode Toggle */}
-        <View style={styles.switchCard}>
-          <View style={styles.switchTextWrap}>
-            <Text style={styles.switchTitle}>Strict Mode</Text>
-            <Text style={styles.switchDesc}>
-              Locks Android Settings and disables early focus session cancellation.
-            </Text>
+        {/* Strict Mode Switch Row */}
+        <View style={styles.card}>
+          <View style={styles.switchRow}>
+            <View style={styles.switchTextWrap}>
+              <Text style={styles.cardTitle}>Strict Mode</Text>
+              <Text style={styles.cardSubtitle}>
+                Locks Android Settings and disables ending focus sessions early.
+              </Text>
+            </View>
+            <Switch
+              value={snapshot.settings.strictMode}
+              onValueChange={toggleStrictMode}
+              trackColor={{
+                false: M3_COLORS.surfaceContainerHighest,
+                true: M3_COLORS.primary,
+              }}
+              thumbColor={
+                snapshot.settings.strictMode
+                  ? M3_COLORS.onPrimary
+                  : M3_COLORS.outline
+              }
+              style={styles.switchControl}
+            />
           </View>
-          <Switch
-            value={snapshot.settings.strictMode}
-            onValueChange={toggleStrictMode}
-            trackColor={{ false: '#1E293B', true: COLORS.accent }}
-            thumbColor={
-              snapshot.settings.strictMode ? COLORS.onAccent : COLORS.text
-            }
-            style={styles.switchControl}
-          />
         </View>
 
-        {/* Optional BYOK 2-Sentence Pattern Mirror (No charts, no chat) */}
-        {hasAiKey ? (
-          <View style={styles.card}>
-            <View style={styles.mirrorHeader}>
-              <Text style={styles.sectionEyebrow}>DAILY PATTERN MIRROR</Text>
-              <Text style={styles.goldTag}>BYOK</Text>
-            </View>
-            <Text style={styles.mirrorText}>
-              {snapshot.settings.aiDailyMirror?.text ||
-                'Tap Analyze Today to distill local intercept timestamps into a 2-sentence behavioral check.'}
-            </Text>
-            {mirrorError ? (
-              <Text style={styles.errorText}>{mirrorError}</Text>
-            ) : null}
-            <TactileButton
-              label={mirrorLoading ? 'ANALYZING...' : 'ANALYZE TODAY'}
-              variant="secondary"
-              disabled={mirrorLoading}
-              onPress={() => void handleRefreshMirror()}
-            />
-          </View>
-        ) : null}
-
-        {/* Sanitized Social Launchers */}
+        {/* Today's Intercepts + Optional AI Pattern Mirror */}
         <View style={styles.card}>
-          <Text style={styles.sectionEyebrow}>SANITIZED IN-APP CLIENTS</Text>
-          <Text style={styles.switchDesc}>
-            Access DMs and intentional YouTube search with feeds, Reels, Explore,
-            and Shorts stripped.
-          </Text>
-          <View style={styles.presetRow}>
-            <TactileButton
-              label="CLEAN IG"
-              variant="gold"
-              onPress={() => navigation.navigate('CleanIG')}
-              style={styles.presetBtn}
-            />
-            <TactileButton
-              label="CLEAN YT"
-              variant="gold"
-              onPress={() => navigation.navigate('CleanYT')}
-              style={styles.presetBtn}
-            />
+          <View style={styles.metricRow}>
+            <View>
+              <Text style={styles.cardSubtitle}>Intercepts today</Text>
+              <Text style={styles.metricNumber}>{interceptsToday}</Text>
+            </View>
+            <View style={styles.metricIcon}>
+              <MaterialIcons
+                name="pan-tool"
+                size={24}
+                color={M3_COLORS.primary}
+              />
+            </View>
           </View>
+
+          {hasAiKey ? (
+            <View style={styles.mirrorBox}>
+              <View style={styles.mirrorHeader}>
+                <Text style={styles.mirrorLabel}>Pattern Mirror</Text>
+                <Pressable
+                  onPress={() => void handleRefreshMirror()}
+                  disabled={mirrorLoading}
+                >
+                  <Text style={styles.mirrorAction}>
+                    {mirrorLoading ? 'Analyzing...' : 'Refresh'}
+                  </Text>
+                </Pressable>
+              </View>
+              <Text style={styles.mirrorBody}>
+                {snapshot.settings.aiDailyMirror?.text ||
+                  'Tap Refresh for a 2-sentence summary of when distractions peak today.'}
+              </Text>
+              {mirrorError ? (
+                <Text style={styles.errorText}>{mirrorError}</Text>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+
+        {/* Sanitized Clients */}
+        <Text style={styles.sectionLabel}>Sanitized Clients</Text>
+        <View style={styles.clientsRow}>
+          <Pressable
+            onPress={() => navigation.navigate('CleanIG')}
+            style={styles.clientCard}
+            accessibilityRole="button"
+          >
+            <View style={styles.clientIconWrap}>
+              <MaterialIcons
+                name="chat-bubble-outline"
+                size={22}
+                color={M3_COLORS.onSecondaryContainer}
+              />
+            </View>
+            <Text style={styles.clientTitle}>Clean IG</Text>
+            <Text style={styles.clientSub}>DMs & Stories only</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => navigation.navigate('CleanYT')}
+            style={styles.clientCard}
+            accessibilityRole="button"
+          >
+            <View style={styles.clientIconWrap}>
+              <MaterialIcons
+                name="play-circle-outline"
+                size={22}
+                color={M3_COLORS.onSecondaryContainer}
+              />
+            </View>
+            <Text style={styles.clientTitle}>Clean YT</Text>
+            <Text style={styles.clientSub}>Search & Player only</Text>
+          </Pressable>
         </View>
       </ScrollView>
 
@@ -333,123 +459,149 @@ export function DashboardScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: M3_COLORS.background,
   },
   scroll: {
     flex: 1,
   },
   content: {
-    padding: 16,
+    padding: 18,
     paddingBottom: 32,
-    gap: 12,
+    gap: 14,
   },
-  topHeader: {
+  topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 10,
   },
-  brand: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 20,
+  brandGroup: {
+    flex: 1,
+    minWidth: 0,
+  },
+  appTitle: {
+    color: M3_COLORS.onSurface,
+    fontSize: 26,
     fontWeight: '700',
-    letterSpacing: 1.5,
   },
-  subBrand: {
-    color: COLORS.muted,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
+  appSubtitle: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 12,
     marginTop: 2,
     fontVariant: ['tabular-nums'],
   },
-  aiPill: {
-    paddingHorizontal: 12,
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
-  statusStrip: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderRadius: RADIUS,
-    padding: 16,
+  aiChip: {
+    maxWidth: 145,
+    minHeight: 40,
+    paddingHorizontal: 12,
+    borderRadius: M3_SHAPE.full,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
   },
-  statusStripFocus: {
-    borderColor: COLORS.accent,
+  aiChipIdle: {
+    backgroundColor: M3_COLORS.surfaceContainerHigh,
   },
-  statusStripIdle: {
-    borderColor: COLORS.border,
+  aiChipActive: {
+    backgroundColor: M3_COLORS.primaryContainer,
   },
-  statusRow: {
+  aiChipText: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  iconButton: {
+    width: 44,
+    height: 44,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.surfaceContainerHigh,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  setupBanner: {
+    backgroundColor: M3_COLORS.tertiaryContainer,
+    borderRadius: M3_SHAPE.large,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  setupTextWrap: {
+    flex: 1,
+  },
+  setupTitle: {
+    color: M3_COLORS.onTertiaryContainer,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  setupBody: {
+    color: M3_COLORS.onTertiaryContainer,
+    fontSize: 12,
+    marginTop: 2,
+    opacity: 0.9,
+  },
+  heroCard: {
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderRadius: M3_SHAPE.extraLarge,
+    padding: 20,
+    gap: 12,
+  },
+  heroCardActive: {
+    backgroundColor: M3_COLORS.surfaceContainerHigh,
+  },
+  heroHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  statusBadge: {
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-  },
-  modeTag: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  timerValue: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 32,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  statusMeta: {
-    color: COLORS.muted,
-    fontSize: 12,
-  },
-  counterCard: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    padding: 16,
-    gap: 4,
-  },
-  sectionEyebrow: {
-    color: COLORS.muted,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-  },
-  counterNumber: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 36,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  counterSub: {
-    color: COLORS.muted,
-    fontSize: 12,
-  },
-  card: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    padding: 16,
-    gap: 10,
-  },
-  labelInput: {
-    minHeight: 48,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 13,
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: M3_SHAPE.full,
+  },
+  statusPillReady: {
+    backgroundColor: M3_COLORS.secondaryContainer,
+  },
+  statusPillActive: {
+    backgroundColor: M3_COLORS.primaryContainer,
+  },
+  statusPillText: {
+    color: M3_COLORS.onSecondaryContainer,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  modeLabel: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  heroTimer: {
+    color: M3_COLORS.onSurface,
+    fontSize: 38,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
+  },
+  heroSubtext: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  sessionInput: {
+    minHeight: 48,
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.medium,
+    paddingHorizontal: 14,
+    color: M3_COLORS.onSurface,
+    fontSize: 14,
   },
   presetRow: {
     flexDirection: 'row',
@@ -457,13 +609,15 @@ const styles = StyleSheet.create({
   },
   presetBtn: {
     flex: 1,
+    paddingHorizontal: 10,
   },
-  switchCard: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS,
-    padding: 16,
+  card: {
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderRadius: M3_SHAPE.large,
+    padding: 18,
+    gap: 12,
+  },
+  switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
@@ -471,40 +625,104 @@ const styles = StyleSheet.create({
   switchTextWrap: {
     flex: 1,
     minWidth: 0,
-    gap: 4,
+    gap: 2,
   },
-  switchTitle: {
-    color: COLORS.text,
-    fontSize: 15,
-    fontWeight: '700',
+  cardTitle: {
+    color: M3_COLORS.onSurface,
+    fontSize: 16,
+    fontWeight: '600',
   },
-  switchDesc: {
-    color: COLORS.muted,
-    fontSize: 12,
-    lineHeight: 17,
+  cardSubtitle: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 13,
+    lineHeight: 18,
   },
   switchControl: {
     flexShrink: 0,
+  },
+  metricRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  metricNumber: {
+    color: M3_COLORS.primary,
+    fontSize: 36,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
+  },
+  metricIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.surfaceContainerHigh,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mirrorBox: {
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.medium,
+    padding: 14,
+    gap: 6,
   },
   mirrorHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  goldTag: {
-    color: COLORS.gold,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
+  mirrorLabel: {
+    color: M3_COLORS.primary,
+    fontSize: 12,
     fontWeight: '700',
   },
-  mirrorText: {
-    color: COLORS.text,
+  mirrorAction: {
+    color: M3_COLORS.primary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  mirrorBody: {
+    color: M3_COLORS.onSurface,
     fontSize: 13,
     lineHeight: 19,
   },
   errorText: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
+    color: M3_COLORS.error,
+    fontSize: 12,
+  },
+  sectionLabel: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 4,
+    marginLeft: 4,
+  },
+  clientsRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  clientCard: {
+    flex: 1,
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderRadius: M3_SHAPE.large,
+    padding: 16,
+    gap: 8,
+  },
+  clientIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.secondaryContainer,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clientTitle: {
+    color: M3_COLORS.onSurface,
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  clientSub: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 12,
   },
 });

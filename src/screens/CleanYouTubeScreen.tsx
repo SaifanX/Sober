@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
+import { MaterialIcons } from '@expo/vector-icons';
 import {
   WebView,
   WebViewMessageEvent,
@@ -26,7 +27,7 @@ import {
   YOUTUBE_BLOCKED_PATH_REGEX,
 } from '../config/webSelectors';
 import { getGuardianSnapshot } from '../db/database';
-import { COLORS, MONO_FONT, RADIUS } from '../theme/tokens';
+import { M3_COLORS, M3_SHAPE } from '../theme/tokens';
 
 export function CleanYouTubeScreen() {
   const webViewRef = useRef<WebView<{}>>(null);
@@ -93,7 +94,7 @@ export function CleanYouTubeScreen() {
         };
 
         if (msg.type === 'blocked_route') {
-          setNotice(`Intercepted SPA route ${msg.path || '/shorts'}`);
+          setNotice(`Blocked ${msg.path || '/shorts'}`);
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
           return;
         }
@@ -106,12 +107,10 @@ export function CleanYouTubeScreen() {
               msg.skeleton
             );
             setExtraCss(newCss);
-            setNotice('Sanitizer CSS updated from structural scan.');
+            setNotice('Sanitizer filters updated.');
             webViewRef.current?.reload();
           } catch (err) {
-            setNotice(
-              err instanceof Error ? err.message : 'Repair failed.'
-            );
+            setNotice(err instanceof Error ? err.message : 'Repair failed.');
           } finally {
             setRepairing(false);
           }
@@ -151,7 +150,7 @@ export function CleanYouTubeScreen() {
   );
 
   const triggerRepair = () => {
-    setNotice('Scanning DOM skeleton...');
+    setNotice('Scanning page layout...');
     webViewRef.current?.injectJavaScript(
       'if (window.__soberDumpStructure) window.__soberDumpStructure(); true;'
     );
@@ -159,19 +158,22 @@ export function CleanYouTubeScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
-      {/* Minimal 48dp dark top bar */}
       <View style={styles.topBar}>
         <Pressable
           onPress={() => webViewRef.current?.goBack()}
           disabled={!canGoBack}
-          style={[styles.barBtn, !canGoBack && styles.barBtnDisabled]}
+          style={[styles.iconBtn, !canGoBack && styles.disabled]}
           accessibilityRole="button"
         >
-          <Text style={styles.barBtnText}>BACK</Text>
+          <MaterialIcons
+            name="arrow-back"
+            size={22}
+            color={M3_COLORS.onSurface}
+          />
         </Pressable>
 
         <Text style={styles.title} numberOfLines={1}>
-          SOBER // CLEAN YT
+          Clean YouTube
         </Text>
 
         <View style={styles.rightActions}>
@@ -179,44 +181,50 @@ export function CleanYouTubeScreen() {
             <Pressable
               onPress={triggerRepair}
               disabled={repairing}
-              style={styles.barBtn}
+              style={styles.iconBtn}
               accessibilityRole="button"
             >
-              <Text style={styles.goldText}>
-                {repairing ? '...' : 'REPAIR'}
-              </Text>
+              <MaterialIcons
+                name="auto-fix-high"
+                size={20}
+                color={M3_COLORS.primary}
+              />
             </Pressable>
           ) : null}
           <Pressable
             onPress={resetToHome}
-            style={styles.barBtn}
+            style={styles.pillBtn}
             accessibilityRole="button"
           >
-            <Text style={styles.accentText}>SEARCH</Text>
+            <Text style={styles.pillBtnText}>Search</Text>
           </Pressable>
         </View>
       </View>
 
       {hasAiKey ? (
         <View style={styles.purposeBar}>
-          <Text style={styles.purposeTag}>INTENT</Text>
+          <MaterialIcons
+            name="track-changes"
+            size={18}
+            color={M3_COLORS.primary}
+          />
           <TextInput
             value={purpose}
             onChangeText={setPurpose}
-            placeholder="Optional: what are you here to watch?"
-            placeholderTextColor={COLORS.muted}
+            placeholder="Optional mission (e.g. Kotlin tutorial)"
+            placeholderTextColor={M3_COLORS.outline}
             style={styles.purposeInput}
           />
         </View>
       ) : null}
 
       {notice ? (
-        <View style={styles.noticeBar}>
-          <Text style={styles.noticeText} numberOfLines={2}>
+        <View style={styles.snackbar}>
+          <Text style={styles.snackbarText} numberOfLines={2}>
             {notice}
           </Text>
           <Pressable onPress={() => setNotice(null)}>
-            <Text style={styles.dismissText}>OK</Text>
+            <Text style={styles.dismissText}>Dismiss</Text>
           </Pressable>
         </View>
       ) : null}
@@ -246,109 +254,91 @@ export function CleanYouTubeScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: M3_COLORS.surface,
   },
   topBar: {
-    height: 48,
-    backgroundColor: COLORS.bg,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
+    height: 56,
+    backgroundColor: M3_COLORS.surface,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
+    gap: 6,
+  },
+  iconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: M3_SHAPE.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  disabled: {
+    opacity: 0.35,
+  },
+  title: {
+    flex: 1,
+    color: M3_COLORS.onSurface,
+    fontSize: 18,
+    fontWeight: '600',
   },
   rightActions: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 4,
   },
-  barBtn: {
-    minWidth: 48,
-    height: 48,
-    paddingHorizontal: 10,
+  pillBtn: {
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.secondaryContainer,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  barBtnDisabled: {
-    opacity: 0.35,
-  },
-  barBtnText: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  accentText: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  goldText: {
-    color: COLORS.gold,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  title: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-    flex: 1,
-    textAlign: 'center',
+  pillBtnText: {
+    color: M3_COLORS.onSecondaryContainer,
+    fontSize: 13,
+    fontWeight: '600',
   },
   purposeBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-    paddingHorizontal: 12,
-    minHeight: 44,
+    backgroundColor: M3_COLORS.surfaceContainer,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    borderRadius: M3_SHAPE.full,
+    paddingHorizontal: 14,
+    minHeight: 42,
     gap: 8,
-  },
-  purposeTag: {
-    color: COLORS.gold,
-    fontFamily: MONO_FONT,
-    fontSize: 10,
-    fontWeight: '700',
   },
   purposeInput: {
     flex: 1,
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 12,
+    color: M3_COLORS.onSurface,
+    fontSize: 13,
     paddingVertical: 6,
   },
-  noticeBar: {
-    backgroundColor: COLORS.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.accent,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+  snackbar: {
+    backgroundColor: M3_COLORS.surfaceContainerHigh,
+    marginHorizontal: 12,
+    marginBottom: 8,
+    borderRadius: M3_SHAPE.small,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
-  noticeText: {
-    color: COLORS.accent,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
+  snackbarText: {
+    color: M3_COLORS.onSurface,
+    fontSize: 13,
     flex: 1,
   },
   dismissText: {
-    color: COLORS.text,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    fontWeight: '700',
-    borderRadius: RADIUS,
-    paddingHorizontal: 6,
+    color: M3_COLORS.primary,
+    fontSize: 13,
+    fontWeight: '600',
   },
   webview: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: M3_COLORS.background,
   },
 });

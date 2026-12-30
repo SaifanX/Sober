@@ -1,111 +1,159 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { AppState, StyleSheet } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { AppState, Modal, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { DarkTheme, NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { MaterialIcons } from '@expo/vector-icons';
 import {
   getPermissionStatuses,
   isNativeBlockerAvailable,
 } from './modules/guardian-blocker';
-import { syncDatabaseToNative } from './src/db/database';
+import { getGuardianSnapshot, setSetting, syncDatabaseToNative } from './src/db/database';
 import { CleanInstagramScreen } from './src/screens/CleanInstagramScreen';
 import { CleanYouTubeScreen } from './src/screens/CleanYouTubeScreen';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { RulesScreen } from './src/screens/RulesScreen';
-import { COLORS, MONO_FONT } from './src/theme/tokens';
+import { M3_COLORS, M3_SHAPE } from './src/theme/tokens';
 
 const Tab = createBottomTabNavigator();
 
-const SOBER_NAV_THEME = {
+const SOBER_M3_NAV_THEME = {
   ...DarkTheme,
   colors: {
     ...DarkTheme.colors,
-    background: COLORS.bg,
-    card: COLORS.bg,
-    text: COLORS.text,
-    border: COLORS.border,
-    primary: COLORS.accent,
+    background: M3_COLORS.background,
+    card: M3_COLORS.surfaceContainerLow,
+    text: M3_COLORS.onSurface,
+    border: 'transparent',
+    primary: M3_COLORS.primary,
   },
 };
 
-function allGatesVerified(): boolean {
+function hasCoreShieldPermissions(): boolean {
   if (!isNativeBlockerAvailable) return false;
   const s = getPermissionStatuses();
+  return s.accessibility && s.overlay;
+}
+
+function M3TabIcon({
+  name,
+  focused,
+  color,
+}: {
+  name: keyof typeof MaterialIcons.glyphMap;
+  focused: boolean;
+  color: string;
+}) {
   return (
-    s.accessibility &&
-    s.overlay &&
-    s.usageStats &&
-    s.batteryUnrestricted
+    <View style={[styles.navPill, focused && styles.navPillActive]}>
+      <MaterialIcons name={name} size={22} color={color} />
+    </View>
   );
 }
 
 export default function App() {
-  const [gatesPassed, setGatesPassed] = useState<boolean>(() =>
-    allGatesVerified()
-  );
-
-  const recheckGates = useCallback(() => {
-    setGatesPassed(allGatesVerified());
-  }, []);
+  const [showPermissionsModal, setShowPermissionsModal] = useState<boolean>(() => {
+    const snap = getGuardianSnapshot();
+    return !snap.settings.onboardingSeen && !hasCoreShieldPermissions();
+  });
 
   useEffect(() => {
     syncDatabaseToNative();
-    recheckGates();
 
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        recheckGates();
         syncDatabaseToNative();
       }
     });
     return () => sub.remove();
-  }, [recheckGates]);
+  }, []);
+
+  const closePermissionsModal = () => {
+    setSetting('onboarding_seen', '1');
+    setShowPermissionsModal(false);
+  };
 
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
         <StatusBar style="light" />
-        {!gatesPassed ? (
-          <OnboardingScreen onAllGatesVerified={() => setGatesPassed(true)} />
-        ) : (
-          <NavigationContainer theme={SOBER_NAV_THEME}>
-            <Tab.Navigator
-              screenOptions={{
-                headerShown: false,
-                animation: 'none',
-                tabBarStyle: styles.tabBar,
-                tabBarActiveTintColor: COLORS.accent,
-                tabBarInactiveTintColor: COLORS.muted,
-                tabBarLabelStyle: styles.tabLabel,
-                tabBarIconStyle: { display: 'none' },
+        <NavigationContainer theme={SOBER_M3_NAV_THEME}>
+          <Tab.Navigator
+            screenOptions={{
+              headerShown: false,
+              animation: 'none',
+              tabBarStyle: styles.tabBar,
+              tabBarActiveTintColor: M3_COLORS.onSecondaryContainer,
+              tabBarInactiveTintColor: M3_COLORS.onSurfaceVariant,
+              tabBarLabelStyle: styles.tabLabel,
+            }}
+          >
+            <Tab.Screen
+              name="Dashboard"
+              options={{
+                tabBarLabel: 'Home',
+                tabBarIcon: ({ focused, color }) => (
+                  <M3TabIcon name="shield" focused={focused} color={color} />
+                ),
               }}
             >
-              <Tab.Screen
-                name="Dashboard"
-                component={DashboardScreen}
-                options={{ tabBarLabel: 'DASH' }}
-              />
-              <Tab.Screen
-                name="Rules"
-                component={RulesScreen}
-                options={{ tabBarLabel: 'RULES' }}
-              />
-              <Tab.Screen
-                name="CleanIG"
-                component={CleanInstagramScreen}
-                options={{ tabBarLabel: 'IG' }}
-              />
-              <Tab.Screen
-                name="CleanYT"
-                component={CleanYouTubeScreen}
-                options={{ tabBarLabel: 'YT' }}
-              />
-            </Tab.Navigator>
-          </NavigationContainer>
-        )}
+              {() => (
+                <DashboardScreen
+                  onOpenPermissions={() => setShowPermissionsModal(true)}
+                />
+              )}
+            </Tab.Screen>
+            <Tab.Screen
+              name="Rules"
+              component={RulesScreen}
+              options={{
+                tabBarLabel: 'Rules',
+                tabBarIcon: ({ focused, color }) => (
+                  <M3TabIcon name="tune" focused={focused} color={color} />
+                ),
+              }}
+            />
+            <Tab.Screen
+              name="CleanIG"
+              component={CleanInstagramScreen}
+              options={{
+                tabBarLabel: 'Clean IG',
+                tabBarIcon: ({ focused, color }) => (
+                  <M3TabIcon
+                    name="chat-bubble-outline"
+                    focused={focused}
+                    color={color}
+                  />
+                ),
+              }}
+            />
+            <Tab.Screen
+              name="CleanYT"
+              component={CleanYouTubeScreen}
+              options={{
+                tabBarLabel: 'Clean YT',
+                tabBarIcon: ({ focused, color }) => (
+                  <M3TabIcon
+                    name="play-circle-outline"
+                    focused={focused}
+                    color={color}
+                  />
+                ),
+              }}
+            />
+          </Tab.Navigator>
+        </NavigationContainer>
+
+        <Modal
+          visible={showPermissionsModal}
+          animationType="slide"
+          onRequestClose={closePermissionsModal}
+        >
+          <OnboardingScreen onDone={closePermissionsModal} />
+        </Modal>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
@@ -114,19 +162,29 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: M3_COLORS.background,
   },
   tabBar: {
-    backgroundColor: COLORS.bg,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-    height: 56,
+    backgroundColor: M3_COLORS.surfaceContainerLow,
+    borderTopWidth: 0,
+    height: 76,
+    paddingTop: 8,
+    paddingBottom: 10,
     elevation: 0,
   },
   tabLabel: {
-    fontFamily: MONO_FONT,
     fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 1,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  navPill: {
+    width: 60,
+    height: 32,
+    borderRadius: M3_SHAPE.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navPillActive: {
+    backgroundColor: M3_COLORS.secondaryContainer,
   },
 });
