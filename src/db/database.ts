@@ -7,6 +7,8 @@ import {
 export const DEFAULT_UNLOCK_SENTENCE =
   'I choose long term clarity over short term distraction and commit to finishing what I started';
 
+export type AiProvider = 'gemini' | 'openai' | 'openai_compatible';
+
 export interface BlockedPackageRule {
   packageName: string;
   label: string;
@@ -38,8 +40,10 @@ export interface GuardianSettings {
   aiSentencePool: string[];
   aiSelectorOverrides: SelectorOverrides;
   aiDailyMirror: DailyMirrorCache | null;
-  aiProvider: 'gemini' | 'openai';
+  aiProvider: AiProvider;
+  aiBaseUrl: string;
   aiModel: string;
+  onboardingSeen: boolean;
 }
 
 export interface GuardianStateSnapshot {
@@ -121,7 +125,9 @@ export function initDatabase(): void {
         ['ai_selector_overrides', '{}'],
         ['ai_daily_mirror', 'null'],
         ['ai_provider', 'gemini'],
+        ['ai_base_url', 'https://generativelanguage.googleapis.com/v1beta'],
         ['ai_model', 'gemini-2.5-flash'],
+        ['onboarding_seen', '0'],
         ['seeded_v1', '1'],
       ];
       for (const [k, v] of defaults) {
@@ -185,6 +191,18 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
   const frictionMode: FrictionMode =
     settingsMap.friction_mode === 'hard_lock' ? 'hard_lock' : 'friction';
 
+  const aiProvider: AiProvider =
+    settingsMap.ai_provider === 'openai_compatible'
+      ? 'openai_compatible'
+      : settingsMap.ai_provider === 'openai'
+        ? 'openai'
+        : 'gemini';
+
+  const defaultBaseUrl =
+    aiProvider === 'gemini'
+      ? 'https://generativelanguage.googleapis.com/v1beta'
+      : 'https://api.openai.com/v1';
+
   const settings: GuardianSettings = {
     blockUnmappedBrowsers: settingsMap.block_unmapped_browsers !== '0',
     strictMode: settingsMap.strict_mode === '1',
@@ -201,8 +219,10 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
       settingsMap.ai_daily_mirror,
       null
     ),
-    aiProvider: settingsMap.ai_provider === 'openai' ? 'openai' : 'gemini',
+    aiProvider,
+    aiBaseUrl: settingsMap.ai_base_url?.trim() || defaultBaseUrl,
     aiModel: settingsMap.ai_model?.trim() || 'gemini-2.5-flash',
+    onboardingSeen: settingsMap.onboarding_seen === '1',
   };
 
   return {

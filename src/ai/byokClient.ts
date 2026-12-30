@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import {
+  AiProvider,
   getGuardianSnapshot,
   setSetting,
   SelectorOverrides,
@@ -10,8 +11,6 @@ import {
 } from '../../modules/guardian-blocker';
 
 const API_KEY_STORAGE_KEY = 'sober_byok_api_key';
-
-export type AiProvider = 'gemini' | 'openai';
 
 export interface ProposedRuleDiff {
   packagesToBlock: Array<{ packageName: string; label: string }>;
@@ -41,46 +40,56 @@ export async function clearStoredApiKey(): Promise<void> {
   await SecureStore.deleteItemAsync(API_KEY_STORAGE_KEY);
 }
 
-async function callByokModel(
-  systemPrompt: string,
-  userPrompt: string,
-  expectJson: boolean
-): Promise<string> {
-  const apiKey = await getStoredApiKey();
-  if (!apiKey) {
-    throw new Error('No BYOK API key configured.');
+export function normalizeBaseUrl(rawUrl: string, provider: AiProvider): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return provider === 'gemini'
+      ? 'https://generativelanguage.googleapis.com/v1beta'
+      : 'https://api.openai.com/v1';
   }
-
-  const { settings } = getGuardianSnapshot();
-  const provider = settings.aiProvider;
-  const model =
-    settings.aiModel ||
-    (provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini');
-
   if (provider === 'gemini') {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
+    return trimmed.replace(/\/models.*$/i, '');
+  }
+  return trimmed
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/models$/i, '');
+}
+
+async function callModelDirect(opts: {
+  provider: AiProvider;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  systemPrompt: string;
+  userPrompt: string;
+  expectJson: boolean;
+}): Promise<string> {
+  const base = normalizeBaseUrl(opts.baseUrl, opts.provider);
+
+  if (opts.provider === 'gemini') {
+    const endpoint = `${base}/models/${encodeURIComponent(
+      opts.model
     )}:generateContent`;
 
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
+        'x-goog-api-key': opts.apiKey,
       },
       body: JSON.stringify({
         systemInstruction: {
-          parts: [{ text: systemPrompt }],
+          parts: [{ text: opts.systemPrompt }],
         },
         contents: [
           {
             role: 'user',
-            parts: [{ text: userPrompt }],
+            parts: [{ text: opts.userPrompt }],
           },
         ],
         generationConfig: {
-          temperature: expectJson ? 0.2 : 0.6,
-          ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+          temperature: opts.expectJson ? 0.2 : 0.6,
+          ...(opts.expectJson ? { responseMimeType: 'application/json' } : {}),
         },
       }),
     });
@@ -100,48 +109,172 @@ async function callByokModel(
     return text;
   }
 
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: expectJson ? 0.2 : 0.6,
-      ...(expectJson ? { response_format: { type: 'json_object' } } : {}),
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-    }),
-  });
+  // OpenAI or any OpenAI-compatible server (JarvisLabs, OpenRouter, Groq, vLLM, Ollama, etc.)
+  const endpoint = `${base}/chat/completions`;
+
+  const doOpenAiFetch = async (withResponseFormat: boolean) => {
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${opts.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: opts.model,
+        temperature: opts.expectJson ? 0.2 : 0.6,
+        ...(withResponseFormat
+          ? { response_format: { type: 'json_object' } }
+          : {}),
+        messages: [
+          { role: 'system', content: opts.systemPrompt },
+          { role: 'user', content: opts.userPrompt },
+        ],
+      }),
+    });
+  };
+
+  let response = await doOpenAiFetch(opts.expectJson);
+
+  // Many custom OpenAI-compatible servers (vLLM / llama.cpp / JarvisLabs hosted models) reject response_format
+  if (!response.ok && opts.expectJson && (response.status === 400 || response.status === 422)) {
+    response = await doOpenAiFetch(false);
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new Error(`OpenAI API ${response.status}: ${errText.slice(0, 140)}`);
+    throw new Error(`API ${response.status}: ${errText.slice(0, 160)}`);
   }
 
   const data = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error('Empty OpenAI response.');
+  if (!text) throw new Error('Empty response from model endpoint.');
   return text;
 }
 
+async function callByokModel(
+  systemPrompt: string,
+  userPrompt: string,
+  expectJson: boolean
+): Promise<string> {
+  const apiKey = await getStoredApiKey();
+  if (!apiKey) {
+    throw new Error('No BYOK API key configured.');
+  }
+
+  const { settings } = getGuardianSnapshot();
+  return callModelDirect({
+    provider: settings.aiProvider,
+    baseUrl: settings.aiBaseUrl,
+    model: settings.aiModel,
+    apiKey,
+    systemPrompt,
+    userPrompt,
+    expectJson,
+  });
+}
+
+export async function fetchAvailableModels(
+  provider: AiProvider,
+  rawBaseUrl: string,
+  apiKey: string
+): Promise<string[]> {
+  const key = apiKey.trim();
+  if (!key) {
+    throw new Error('Enter an API key first to fetch models.');
+  }
+
+  const base = normalizeBaseUrl(rawBaseUrl, provider);
+
+  if (provider === 'gemini') {
+    const res = await fetch(`${base}/models`, {
+      headers: { 'x-goog-api-key': key },
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Failed to list Gemini models (${res.status}): ${txt.slice(0, 120)}`);
+    }
+    const json = (await res.json()) as {
+      models?: Array<{
+        name?: string;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+    return (json.models ?? [])
+      .filter((m) =>
+        m.supportedGenerationMethods?.includes('generateContent')
+      )
+      .map((m) => (m.name ?? '').replace(/^models\//, ''))
+      .filter(Boolean)
+      .sort();
+  }
+
+  const candidateUrls = base.endsWith('/v1')
+    ? [`${base}/models`]
+    : [`${base}/models`, `${base}/v1/models`];
+
+  let lastStatus = 0;
+  for (const url of candidateUrls) {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${key}` },
+    });
+    lastStatus = res.status;
+    if (!res.ok) continue;
+    const json = (await res.json()) as {
+      data?: Array<{ id?: string }>;
+      models?: Array<{ id?: string; name?: string }>;
+    };
+    const ids = (json.data ?? json.models ?? [])
+      .map((item) => {
+        if (typeof item.id === 'string') return item.id;
+        if ('name' in item && typeof item.name === 'string') return item.name;
+        return '';
+      })
+      .filter((id): id is string => id.length > 0)
+      .sort();
+    if (ids.length > 0) return ids;
+  }
+
+  throw new Error(
+    `Could not fetch model list (HTTP ${lastStatus || 'error'}). Enter your model ID manually.`
+  );
+}
+
+export async function testAiConnection(opts: {
+  provider: AiProvider;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}): Promise<string> {
+  const start = Date.now();
+  const reply = await callModelDirect({
+    provider: opts.provider,
+    baseUrl: opts.baseUrl,
+    model: opts.model.trim(),
+    apiKey: opts.apiKey.trim(),
+    systemPrompt: 'Reply with two words: Connected OK.',
+    userPrompt: 'Ping',
+    expectJson: false,
+  });
+  const ms = Date.now() - start;
+  return `Connected in ${ms}ms (${reply.slice(0, 32)})`;
+}
+
 function extractJsonObject<T>(raw: string): T {
-  const cleaned = raw
+  const stripped = raw
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/```\s*$/i, '')
     .trim();
-  return JSON.parse(cleaned) as T;
+  const firstBrace = stripped.indexOf('{');
+  const lastBrace = stripped.lastIndexOf('}');
+  const slice =
+    firstBrace !== -1 && lastBrace > firstBrace
+      ? stripped.slice(firstBrace, lastBrace + 1)
+      : stripped;
+  return JSON.parse(slice) as T;
 }
 
-/**
- * 1. Pre-caches 12 context-aware 20-26 word unlock sentences into SQLite
- * so the native 0ms overlay stays completely offline while defeating muscle memory.
- */
 export async function generateDynamicFrictionPool(
   focusLabel: string
 ): Promise<string[]> {
@@ -156,12 +289,12 @@ export async function generateDynamicFrictionPool(
           : 'evening';
 
   const systemPrompt =
-    'You write anti-impulse typing gate sentences for a distraction blocker app named Sober. Return strict JSON: {"sentences": string[]}.';
+    'You write anti-impulse typing gate sentences for Sober. Return strict JSON only: {"sentences": string[]}.';
   const userPrompt = [
     `Generate 12 distinct plain-ASCII sentences (no quotes, no emojis, no newlines, 20 to 26 words each).`,
     `Context: session="${focusLabel}", time="${timeOfDay}".`,
     `Each sentence must calmly confront the urge to open a blocked app right now and affirm staying focused on "${focusLabel}".`,
-    `Vary sentence openings and punctuation (only standard letters, spaces, commas, and periods) so muscle memory cannot memorize one pattern.`,
+    `Vary sentence openings and phrasing so muscle memory cannot memorize one pattern.`,
   ].join('\n');
 
   const raw = await callByokModel(systemPrompt, userPrompt, true);
@@ -185,16 +318,12 @@ export async function generateDynamicFrictionPool(
   return valid;
 }
 
-/**
- * 2. Silent Drift Guard for Clean YouTube:
- * Checks whether the current search/video URL or title aligns with the user's stated intent.
- */
 export async function checkPurposeAlignment(
   statedPurpose: string,
   observedTitleOrQuery: string
 ): Promise<{ aligned: boolean; reason: string }> {
   const systemPrompt =
-    'You are a strict focus-intent classifier. Return strict JSON: {"aligned": boolean, "reason": string}. Only mark aligned=false if the observed search/video clearly drifts away from the stated purpose into entertainment, gaming, memes, drama, or unrelated rabbit holes.';
+    'You are a strict focus-intent classifier. Return strict JSON only: {"aligned": boolean, "reason": string}. Mark aligned=false if the observed search/video clearly drifts away from the stated purpose.';
   const userPrompt = `Stated purpose: "${statedPurpose}"\nObserved navigation/title: "${observedTitleOrQuery}"`;
 
   const raw = await callByokModel(systemPrompt, userPrompt, true);
@@ -205,10 +334,6 @@ export async function checkPurposeAlignment(
   };
 }
 
-/**
- * 3. Natural-language rule builder for RulesScreen:
- * Maps plain English requests against actually installed packages + URL rules.
- */
 export async function buildRulesFromNaturalLanguage(
   requestText: string,
   installedApps: InstalledAppInfo[]
@@ -219,7 +344,7 @@ export async function buildRulesFromNaturalLanguage(
     .join('\n');
 
   const systemPrompt =
-    'You map a user distraction-blocking request to exact Android package names from the provided installed list and clean domain/path URL rules. Return strict JSON: {"packagesToBlock":[{"packageName":string,"label":string}],"urlPatternsToBlock":string[],"rationale":string}. Never invent package names not present in the installed list.';
+    'Map a user distraction-blocking request to exact Android package names from the provided installed list and clean domain/path URL rules. Return strict JSON only: {"packagesToBlock":[{"packageName":string,"label":string}],"urlPatternsToBlock":string[],"rationale":string}. Never invent package names not in the installed list.';
   const userPrompt = `User request: "${requestText}"\n\nInstalled apps:\n${compactApps}`;
 
   const raw = await callByokModel(systemPrompt, userPrompt, true);
@@ -262,10 +387,6 @@ export async function buildRulesFromNaturalLanguage(
   };
 }
 
-/**
- * 4. Self-Healing Sanitizer Selector Repair:
- * Accepts an anonymized DOM tag/role/aria/href skeleton and produces strict display:none CSS.
- */
 export async function repairSanitizerSelectors(
   site: 'instagram' | 'youtube',
   anonymizedDomSkeleton: string
@@ -276,7 +397,7 @@ export async function repairSanitizerSelectors(
       : 'Hide Home recommendation feed grid, Shorts shelves/tabs/links, and related/up-next videos below the player while keeping Search bar, search results, and active video player visible.';
 
   const systemPrompt =
-    'You repair CSS selectors for a distraction-free WebView. Return strict JSON: {"selectors": string[]}. Each entry must be a valid CSS selector string only (no braces, no HTML, no JavaScript).';
+    'You repair CSS selectors for a distraction-free WebView. Return strict JSON only: {"selectors": string[]}. Each entry must be a valid CSS selector string only.';
   const userPrompt = `Target site: ${site}\nGoal: ${targetGoal}\n\nAnonymized DOM skeleton:\n${anonymizedDomSkeleton.slice(
     0,
     6000
@@ -313,10 +434,6 @@ export async function repairSanitizerSelectors(
   return cssBlock;
 }
 
-/**
- * 5. 2-Sentence Daily Pattern Mirror:
- * Summarizes today's local intercept timestamps/targets into 2 crisp lines.
- */
 export async function generateDailyPatternMirror(
   events: InterceptEvent[],
   totalCount: number
@@ -324,7 +441,7 @@ export async function generateDailyPatternMirror(
   const today = new Date().toISOString().slice(0, 10);
   if (totalCount === 0 || events.length === 0) {
     const emptyText =
-      'Zero distraction intercepts logged today. Your boundary holds clean.';
+      'Zero distraction intercepts logged today. Your boundary held cleanly.';
     setSetting(
       'ai_daily_mirror',
       JSON.stringify({ date: today, text: emptyText })
@@ -344,8 +461,8 @@ export async function generateDailyPatternMirror(
     .join('\n');
 
   const systemPrompt =
-    'You write a razor-sharp 2-sentence behavioral observation for Sober, a minimalist distraction blocker. No emojis, no bullet points, no fluff, max 42 words total.';
-  const userPrompt = `Total intercepts today: ${totalCount}\nHourly breakdown:\n${summaryLines}\n\nWrite 2 concise sentences noting the peak vulnerability window/app and one concrete schedule or mode adjustment.`;
+    'Write a razor-sharp 2-sentence behavioral observation for Sober. No emojis, no bullet points, max 42 words total.';
+  const userPrompt = `Total intercepts today: ${totalCount}\nHourly breakdown:\n${summaryLines}\n\nWrite 2 concise sentences noting the peak window/app and one concrete schedule or mode adjustment.`;
 
   const text = await callByokModel(systemPrompt, userPrompt, false);
   const clean = text.replace(/\s+/g, ' ').trim();
