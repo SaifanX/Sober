@@ -35,42 +35,62 @@ class OverlayManager(
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var containerView: InterceptFrameLayout? = null
-  private var currentTargetKey: String? = null
-  private var isShowing = false
+
+  @Volatile
+  private var activeTargetKey: String? = null
+
+  @Volatile
+  private var activeSourcePackage: String? = null
+
+  @Volatile
+  private var isShowingOrPending = false
+
   private var suppressWatcher = false
 
   @Volatile
   private var backInvokedCallback: Any? = null
 
-  fun isOverlayShowing(): Boolean = isShowing
+  fun isOverlayActiveOrPending(): Boolean = isShowingOrPending
+
+  fun getActiveTargetKey(): String? = activeTargetKey
+
+  fun getActiveSourcePackage(): String? = activeSourcePackage
 
   fun show(
     targetKey: String,
+    sourcePackage: String,
     displayTarget: String,
     forceHardLock: Boolean,
     interceptCount: Int
   ) {
+    // Synchronous guard prevents burst re-triggers before mainHandler executes
+    if (isShowingOrPending && activeTargetKey == targetKey) {
+      return
+    }
+    isShowingOrPending = true
+    activeTargetKey = targetKey
+    activeSourcePackage = sourcePackage
+
     mainHandler.post {
+      if (!isShowingOrPending || activeTargetKey != targetKey) {
+        return@post
+      }
+
       if (!Settings.canDrawOverlays(context)) {
+        resetState()
         onReturnHomeRequested()
         return@post
       }
 
-      if (isShowing && currentTargetKey == targetKey) {
-        return@post
-      }
-
-      dismissImmediate()
-      currentTargetKey = targetKey
+      // Remove any stale view without clearing pending state
+      detachViewOnly()
 
       val hardLock =
         forceHardLock || GuardianStateStore.frictionMode == GuardianStateStore.MODE_HARD_LOCK
 
-      val wrapper = InterceptFrameLayout(context) {
-        // Back is intentionally blocked inside the overlay; user must press Return Home or finish phrase.
-        true
-      }
-      val contentView = LayoutInflater.from(context).inflate(R.layout.layout_overlay, wrapper, true)
+      val wrapper = InterceptFrameLayout(context) { true }
+      val contentView =
+        LayoutInflater.from(context).inflate(R.layout.layout_overlay, wrapper, true)
 
       val tvInterceptCount = contentView.findViewById<TextView>(R.id.tvInterceptCount)
       val tvBlockedTarget = contentView.findViewById<TextView>(R.id.tvBlockedTarget)
@@ -82,7 +102,8 @@ class OverlayManager(
       val tvHardLockNotice = contentView.findViewById<TextView>(R.id.tvHardLockNotice)
       val btnReturnHome = contentView.findViewById<Button>(R.id.btnReturnHome)
 
-      tvInterceptCount.text = "#$interceptCount TODAY"
+      tvInterceptCount.text =
+        if (interceptCount == 1) "1 intercept today" else "$interceptCount intercepts today"
       tvBlockedTarget.text = displayTarget
 
       btnReturnHome.setOnClickListener {
@@ -92,17 +113,18 @@ class OverlayManager(
       }
 
       if (hardLock) {
-        tvModeSubtitle.text = "Hard Lock enforced. Return home to continue."
+        tvModeSubtitle.text = "Hard Lock is active. Return to your home screen to continue."
         llFrictionSection.visibility = View.GONE
         tvHardLockNotice.visibility = View.VISIBLE
       } else {
         val targetSentence = GuardianStateStore.unlockSentence
-        tvModeSubtitle.text = "Friction Gate active. Mistake resets progress."
+        tvModeSubtitle.text =
+          "Friction Gate is active. Any typo or paste resets your progress."
         llFrictionSection.visibility = View.VISIBLE
         tvHardLockNotice.visibility = View.GONE
         tvTargetSentence.text = targetSentence
-        tvTypoStatus.text = "0 / ${targetSentence.length} chars"
-        tvTypoStatus.setTextColor(0xFF64748B.toInt())
+        tvTypoStatus.text = "0 / ${targetSentence.length} characters"
+        tvTypoStatus.setTextColor(0xFFC4C6D0.toInt())
 
         configureAntiCheatEditText(etFrictionInput)
         attachFrictionWatcher(
@@ -140,30 +162,41 @@ class OverlayManager(
       try {
         windowManager.addView(wrapper, params)
         containerView = wrapper
-        isShowing = true
         registerOnBackCallback(wrapper)
 
         if (!hardLock) {
           etFrictionInput.post {
             etFrictionInput.requestFocus()
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            val imm =
+              context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.showSoftInput(etFrictionInput, InputMethodManager.SHOW_IMPLICIT)
           }
         }
       } catch (_: Exception) {
-        containerView = null
-        currentTargetKey = null
-        isShowing = false
+        resetState()
         onReturnHomeRequested()
       }
     }
   }
 
   fun dismiss() {
-    mainHandler.post { dismissImmediate() }
+    if (!isShowingOrPending) return
+    resetState()
+    mainHandler.post { detachViewOnly() }
   }
 
   private fun dismissImmediate() {
+    resetState()
+    detachViewOnly()
+  }
+
+  private fun resetState() {
+    isShowingOrPending = false
+    activeTargetKey = null
+    activeSourcePackage = null
+  }
+
+  private fun detachViewOnly() {
     val view = containerView ?: return
     unregisterOnBackCallback(view)
     try {
@@ -174,8 +207,6 @@ class OverlayManager(
       // View already detached
     } finally {
       containerView = null
-      currentTargetKey = null
-      isShowing = false
     }
   }
 
@@ -218,26 +249,25 @@ class OverlayManager(
         if (suppressWatcher) return
         val typed = s?.toString() ?: ""
 
-        // Block pasted or swipe-injected multi-character bursts
         val delta = typed.length - previousLength
         if (delta > 1) {
-          resetOnViolation(editText, statusText, "PASTE BLOCKED — INPUT RESET")
+          resetOnViolation(editText, statusText, "Paste blocked — progress reset")
           return
         }
 
         if (typed.isEmpty()) {
-          statusText.text = "0 / ${targetSentence.length} chars"
-          statusText.setTextColor(0xFF64748B.toInt())
+          statusText.text = "0 / ${targetSentence.length} characters"
+          statusText.setTextColor(0xFFC4C6D0.toInt())
           return
         }
 
         if (!targetSentence.startsWith(typed)) {
-          resetOnViolation(editText, statusText, "TYPO DETECTED — INPUT RESET")
+          resetOnViolation(editText, statusText, "Typo detected — progress reset")
           return
         }
 
-        statusText.text = "${typed.length} / ${targetSentence.length} chars"
-        statusText.setTextColor(0xFFD4AF37.toInt())
+        statusText.text = "${typed.length} / ${targetSentence.length} characters"
+        statusText.setTextColor(0xFFA8C7FA.toInt())
 
         if (typed == targetSentence) {
           GuardianStateStore.grantFiveMinuteGrace(targetKey)
@@ -252,7 +282,7 @@ class OverlayManager(
     editText.setText("")
     suppressWatcher = false
     statusText.text = reason
-    statusText.setTextColor(0xFFF48C25.toInt())
+    statusText.setTextColor(0xFFF2B8B5.toInt())
   }
 
   private fun registerOnBackCallback(view: View) {

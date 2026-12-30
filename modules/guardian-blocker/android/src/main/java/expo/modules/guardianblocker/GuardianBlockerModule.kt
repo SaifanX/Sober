@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
@@ -150,7 +151,17 @@ class GuardianBlockerModule : Module() {
   private fun openSettingsForType(type: String): Boolean {
     val pkgUri = Uri.parse("package:${context.packageName}")
     val intent: Intent = when (type) {
-      "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+      "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+        val componentName = ComponentName(
+          context.packageName,
+          GuardianAccessibilityService::class.java.name
+        ).flattenToString()
+        val bundle = Bundle().apply {
+          putString(":settings:fragment_args_key", componentName)
+        }
+        putExtra(":settings:fragment_args_key", componentName)
+        putExtra(":settings:show_fragment_args", bundle)
+      }
       "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri)
       "usageStats" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, pkgUri)
       "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
@@ -169,8 +180,8 @@ class GuardianBlockerModule : Module() {
       context.startActivity(intent)
       true
     } catch (_: Exception) {
-      // Fallback for OEMs that reject package URI on Usage Access or Samsung-specific intents
       val fallback = when (type) {
+        "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         "usageStats" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
         "battery", "samsungBattery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
         else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)

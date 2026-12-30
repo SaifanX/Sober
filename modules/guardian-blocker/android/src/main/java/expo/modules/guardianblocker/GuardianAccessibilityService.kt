@@ -77,29 +77,59 @@ class GuardianAccessibilityService : AccessibilityService() {
 
     refreshSystemPackagesIfNeeded(force = false, nowMs = now)
 
-    if (pkg == applicationContext.packageName ||
-      pkg == SYSTEM_UI_PACKAGE ||
-      cachedImePackages.contains(pkg) ||
-      cachedLauncherPackages.contains(pkg)
-    ) {
-      if (pkg == applicationContext.packageName || cachedLauncherPackages.contains(pkg)) {
-        overlayManager?.dismiss()
+    val manager = overlayManager
+    val overlayActive = manager?.isOverlayActiveOrPending() == true
+
+    // CRITICAL: Our own WindowManager overlay emits AccessibilityEvents with applicationContext.packageName.
+    // Never dismiss our own overlay when the overlay itself gains window focus!
+    if (pkg == applicationContext.packageName) {
+      val eventClass = event.className?.toString() ?: ""
+      if (overlayActive && eventClass == "${applicationContext.packageName}.MainActivity") {
+        manager?.dismiss()
       }
+      return
+    }
+
+    // SystemUI and active keyboard (IME) windows must never trigger blocking or dismiss the Friction Gate keyboard.
+    if (pkg == SYSTEM_UI_PACKAGE || cachedImePackages.contains(pkg)) {
+      return
+    }
+
+    // If user navigated to the Home launcher (e.g. system Home gesture), cleanly dismiss any active overlay.
+    if (cachedLauncherPackages.contains(pkg)) {
+      if (overlayActive) {
+        manager?.dismiss()
+      }
+      lastActivePackage = pkg
       return
     }
 
     when (event.eventType) {
       AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
         lastActivePackage = pkg
-        if (checkAndBlockPackage(pkg, now)) {
+
+        // If the overlay is already up for this exact source app, ignore secondary activity/popup transitions underneath.
+        if (overlayActive && manager?.getActiveSourcePackage() == pkg) {
           return
         }
+
+        val blocked = checkAndBlockPackage(pkg, now)
+        if (blocked) {
+          return
+        }
+
+        // User switched to a different, allowed app (e.g. via Recents): dismiss any stale overlay.
+        if (overlayActive) {
+          manager?.dismiss()
+        }
+
         if (MAPPED_BROWSER_URL_IDS.containsKey(pkg) && GuardianStateStore.blockedUrls.isNotEmpty()) {
           scheduleDebouncedUrlCheck(pkg)
         }
       }
 
       AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+        if (overlayActive) return
         val targetPkg = lastActivePackage ?: pkg
         if (MAPPED_BROWSER_URL_IDS.containsKey(targetPkg) &&
           GuardianStateStore.blockedUrls.isNotEmpty()
@@ -126,7 +156,8 @@ class GuardianAccessibilityService : AccessibilityService() {
     if (GuardianStateStore.strictMode && pkg == SETTINGS_PACKAGE) {
       triggerOverlay(
         targetKey = "strict:$SETTINGS_PACKAGE",
-        displayTarget = "Settings (Strict Mode Lock)",
+        sourcePackage = pkg,
+        displayTarget = "Android Settings (Strict Mode)",
         forceHardLock = true
       )
       return true
@@ -137,7 +168,8 @@ class GuardianAccessibilityService : AccessibilityService() {
     if (focusActive && pkg == PLAY_STORE_PACKAGE) {
       triggerOverlay(
         targetKey = "focus:$PLAY_STORE_PACKAGE",
-        displayTarget = "$PLAY_STORE_PACKAGE (Focus Lock)",
+        sourcePackage = pkg,
+        displayTarget = "Google Play Store (Focus Lock)",
         forceHardLock = true
       )
       return true
@@ -147,9 +179,14 @@ class GuardianAccessibilityService : AccessibilityService() {
       GuardianStateStore.blockUnmappedBrowsers &&
       UNMAPPED_ALT_BROWSERS.contains(pkg)
     ) {
+      val targetKey = "browser:$pkg"
+      if (GuardianStateStore.isTargetInGrace(targetKey, nowMs)) {
+        return false
+      }
       triggerOverlay(
-        targetKey = "browser:$pkg",
-        displayTarget = "$pkg (Alternate Browser)",
+        targetKey = targetKey,
+        sourcePackage = pkg,
+        displayTarget = resolveAppLabel(pkg),
         forceHardLock = false
       )
       return true
@@ -163,7 +200,8 @@ class GuardianAccessibilityService : AccessibilityService() {
       }
       triggerOverlay(
         targetKey = targetKey,
-        displayTarget = pkg,
+        sourcePackage = pkg,
+        displayTarget = resolveAppLabel(pkg),
         forceHardLock = focusActive && GuardianStateStore.strictMode
       )
       return true
@@ -184,6 +222,8 @@ class GuardianAccessibilityService : AccessibilityService() {
   private fun inspectBrowserUrl(browserPackage: String) {
     val now = System.currentTimeMillis()
     if (GuardianStateStore.isInPostHomeGrace(now)) return
+    if (overlayManager?.isOverlayActiveOrPending() == true) return
+
     val urlBarId = MAPPED_BROWSER_URL_IDS[browserPackage] ?: return
     val root = rootInActiveWindow ?: return
 
@@ -198,7 +238,6 @@ class GuardianAccessibilityService : AccessibilityService() {
       for (node in nodes) {
         try {
           if (node.isFocused) {
-            // Avoid interrupting mid-keystroke in the omnibox
             continue
           }
           val rawText = node.text?.toString()?.trim()?.lowercase(Locale.US) ?: continue
@@ -223,6 +262,7 @@ class GuardianAccessibilityService : AccessibilityService() {
           val focusActive = GuardianStateStore.isFocusSessionActive(now)
           triggerOverlay(
             targetKey = targetKey,
+            sourcePackage = browserPackage,
             displayTarget = matchedDisplay,
             forceHardLock = focusActive && GuardianStateStore.strictMode
           )
@@ -237,7 +277,6 @@ class GuardianAccessibilityService : AccessibilityService() {
     if (normalizedUrl == rule) return true
     if (normalizedUrl.startsWith("$rule/")) return true
     if (normalizedUrl.startsWith("$rule?")) return true
-    // Support subdomain matching like m.youtube.com matching youtube.com
     val hostPart = normalizedUrl.substringBefore('/').substringBefore('?')
     if (!rule.contains('/')) {
       return hostPart == rule || hostPart.endsWith(".$rule")
@@ -247,16 +286,31 @@ class GuardianAccessibilityService : AccessibilityService() {
 
   private fun triggerOverlay(
     targetKey: String,
+    sourcePackage: String,
     displayTarget: String,
     forceHardLock: Boolean
   ) {
+    val manager = overlayManager ?: return
+    if (manager.isOverlayActiveOrPending() && manager.getActiveTargetKey() == targetKey) {
+      return
+    }
     val count = GuardianStateStore.recordIntercept(applicationContext, displayTarget)
-    overlayManager?.show(
+    manager.show(
       targetKey = targetKey,
+      sourcePackage = sourcePackage,
       displayTarget = displayTarget,
       forceHardLock = forceHardLock,
       interceptCount = count
     )
+  }
+
+  private fun resolveAppLabel(pkg: String): String {
+    return try {
+      val info = packageManager.getApplicationInfo(pkg, 0)
+      packageManager.getApplicationLabel(info).toString().ifBlank { pkg }
+    } catch (_: Exception) {
+      pkg
+    }
   }
 
   private fun refreshSystemPackagesIfNeeded(force: Boolean, nowMs: Long = System.currentTimeMillis()) {

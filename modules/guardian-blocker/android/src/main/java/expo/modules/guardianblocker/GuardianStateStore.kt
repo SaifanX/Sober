@@ -29,6 +29,7 @@ object GuardianStateStore {
 
   private const val GRACE_DURATION_MS = 5L * 60L * 1000L
   private const val POST_HOME_GRACE_MS = 1_200L
+  private const val INTERCEPT_DEDUP_WINDOW_MS = 2_000L
   private const val MAX_DAILY_LOG_EVENTS = 120
 
   @Volatile
@@ -66,6 +67,12 @@ object GuardianStateStore {
 
   @Volatile
   private var postHomeGraceUntilMs: Long = 0L
+
+  @Volatile
+  private var lastInterceptTarget: String? = null
+
+  @Volatile
+  private var lastInterceptAtMs: Long = 0L
 
   private val graceUntilByTarget = ConcurrentHashMap<String, Long>()
   private val counterLock = Any()
@@ -155,8 +162,17 @@ object GuardianStateStore {
     synchronized(counterLock) {
       val sp = prefs ?: return 0
       ensureCurrentDayLocked(sp)
-      val nextCount = sp.getInt(KEY_INTERCEPT_COUNT, 0) + 1
+      val now = System.currentTimeMillis()
+      val currentCount = sp.getInt(KEY_INTERCEPT_COUNT, 0)
 
+      // Deduplicate rapid window transition bursts for the exact same target
+      if (target == lastInterceptTarget && (now - lastInterceptAtMs) < INTERCEPT_DEDUP_WINDOW_MS) {
+        return currentCount
+      }
+      lastInterceptTarget = target
+      lastInterceptAtMs = now
+
+      val nextCount = currentCount + 1
       val eventsArr = try {
         JSONArray(sp.getString(KEY_INTERCEPT_EVENTS, "[]") ?: "[]")
       } catch (_: Exception) {
@@ -164,7 +180,7 @@ object GuardianStateStore {
       }
       if (eventsArr.length() < MAX_DAILY_LOG_EVENTS) {
         val obj = JSONObject().apply {
-          put("ts", System.currentTimeMillis())
+          put("ts", now)
           put("target", target)
         }
         eventsArr.put(obj)
