@@ -33,6 +33,12 @@
       "expo-sqlite",
       "./plugins/withGuardianAndroid",
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "b39fe51f-0e8e-4265-b695-68ca7463f892"
+      }
+    },
+    "owner": "saifanx"
   }
 }
