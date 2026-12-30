@@ -10,7 +10,12 @@ import {
   getPermissionStatuses,
   isNativeBlockerAvailable,
 } from './modules/guardian-blocker';
-import { getGuardianSnapshot, setSetting, syncDatabaseToNative } from './src/db/database';
+import {
+  getGuardianSnapshot,
+  pullQuickTileFocusState,
+  setSetting,
+  syncDatabaseToNative,
+} from './src/db/database';
 import { CleanInstagramScreen } from './src/screens/CleanInstagramScreen';
 import { CleanYouTubeScreen } from './src/screens/CleanYouTubeScreen';
 import { DashboardScreen } from './src/screens/DashboardScreen';
@@ -61,10 +66,12 @@ export default function App() {
   });
 
   useEffect(() => {
+    pullQuickTileFocusState();
     syncDatabaseToNative();
 
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        pullQuickTileFocusState();
         syncDatabaseToNative();
       }
     });

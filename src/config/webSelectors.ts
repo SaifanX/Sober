@@ -212,11 +212,12 @@ function buildSanitizerBootstrap(opts: {
   var observer = new MutationObserver(function () {
     if (scheduled) return;
     scheduled = true;
-    setTimeout(function () {
+    var raf = window.requestAnimationFrame || function (cb) { return setTimeout(cb, 16); };
+    raf(function () {
       scheduled = false;
       ensureStyle();
       hideDynamicNodes();
-    }, 80);
+    });
   });
 
   function startObserver() {

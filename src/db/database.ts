@@ -1,6 +1,8 @@
 import * as SQLite from 'expo-sqlite';
 import {
   FrictionMode,
+  getFocusEndEpochMs,
+  ShortPlatformKey,
   syncConfig,
 } from '../../modules/guardian-blocker';
 
@@ -37,6 +39,7 @@ export interface GuardianSettings {
   unlockSentence: string;
   focusEndEpochMs: number;
   focusLabel: string;
+  blockedShortPlatforms: ShortPlatformKey[];
   aiSentencePool: string[];
   aiSelectorOverrides: SelectorOverrides;
   aiDailyMirror: DailyMirrorCache | null;
@@ -64,8 +67,15 @@ const DEFAULT_URLS: string[] = [
   'm.youtube.com/shorts',
 ];
 
+const DEFAULT_SHORT_PLATFORMS: ShortPlatformKey[] = [
+  'ig_reels',
+  'ig_explore',
+  'yt_shorts',
+];
+
 let dbInstance: SQLite.SQLiteDatabase | null = null;
 let initialized = false;
+let cachedSnapshot: GuardianStateSnapshot | null = null;
 
 function getDb(): SQLite.SQLiteDatabase {
   if (!dbInstance) {
@@ -121,6 +131,7 @@ export function initDatabase(): void {
         ['unlock_sentence', DEFAULT_UNLOCK_SENTENCE],
         ['focus_end_epoch_ms', '0'],
         ['focus_label', 'Deep Focus'],
+        ['blocked_short_platforms', JSON.stringify(DEFAULT_SHORT_PLATFORMS)],
         ['ai_sentence_pool', '[]'],
         ['ai_selector_overrides', '{}'],
         ['ai_daily_mirror', 'null'],
@@ -172,7 +183,14 @@ function parseJsonSafe<T>(raw: string | undefined, fallback: T): T {
   }
 }
 
+export function invalidateSnapshotCache(): void {
+  cachedSnapshot = null;
+}
+
 export function getGuardianSnapshot(): GuardianStateSnapshot {
+  if (cachedSnapshot) {
+    return cachedSnapshot;
+  }
   initDatabase();
   const db = getDb();
 
@@ -210,6 +228,10 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
     unlockSentence: settingsMap.unlock_sentence?.trim() || DEFAULT_UNLOCK_SENTENCE,
     focusEndEpochMs: Number(settingsMap.focus_end_epoch_ms || '0') || 0,
     focusLabel: settingsMap.focus_label?.trim() || 'Deep Focus',
+    blockedShortPlatforms: parseJsonSafe<ShortPlatformKey[]>(
+      settingsMap.blocked_short_platforms,
+      DEFAULT_SHORT_PLATFORMS
+    ),
     aiSentencePool: parseJsonSafe<string[]>(settingsMap.ai_sentence_pool, []),
     aiSelectorOverrides: parseJsonSafe<SelectorOverrides>(
       settingsMap.ai_selector_overrides,
@@ -225,7 +247,7 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
     onboardingSeen: settingsMap.onboarding_seen === '1',
   };
 
-  return {
+  cachedSnapshot = {
     packages: packageRows.map((row) => ({
       packageName: row.package_name,
       label: row.label,
@@ -237,6 +259,8 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
     })),
     settings,
   };
+
+  return cachedSnapshot;
 }
 
 export function setSetting(key: string, value: string): void {
@@ -245,7 +269,22 @@ export function setSetting(key: string, value: string): void {
     'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     [key, value]
   );
+  invalidateSnapshotCache();
   syncDatabaseToNative();
+}
+
+export function toggleShortPlatform(
+  key: ShortPlatformKey,
+  enabled: boolean
+): void {
+  const current = getGuardianSnapshot().settings.blockedShortPlatforms;
+  const nextSet = new Set(current);
+  if (enabled) {
+    nextSet.add(key);
+  } else {
+    nextSet.delete(key);
+  }
+  setSetting('blocked_short_platforms', JSON.stringify(Array.from(nextSet)));
 }
 
 export function upsertBlockedPackage(
@@ -260,6 +299,7 @@ export function upsertBlockedPackage(
      ON CONFLICT(package_name) DO UPDATE SET label = excluded.label, enabled = excluded.enabled`,
     [packageName.trim(), label.trim() || packageName.trim(), enabled ? 1 : 0]
   );
+  invalidateSnapshotCache();
   syncDatabaseToNative();
 }
 
@@ -273,6 +313,7 @@ export function upsertBlockedUrl(rawPattern: string, enabled = true): boolean {
      ON CONFLICT(pattern) DO UPDATE SET enabled = excluded.enabled`,
     [pattern, enabled ? 1 : 0]
   );
+  invalidateSnapshotCache();
   syncDatabaseToNative();
   return true;
 }
@@ -280,6 +321,7 @@ export function upsertBlockedUrl(rawPattern: string, enabled = true): boolean {
 export function removeBlockedUrl(pattern: string): void {
   initDatabase();
   getDb().runSync('DELETE FROM blocked_urls WHERE pattern = ?', [pattern]);
+  invalidateSnapshotCache();
   syncDatabaseToNative();
 }
 
@@ -300,8 +342,25 @@ export function rotateSentenceFromPool(): string | null {
       ['ai_sentence_pool', JSON.stringify(rotated)]
     );
   });
+  invalidateSnapshotCache();
   syncDatabaseToNative();
   return nextSentence;
+}
+
+/**
+ * Pulls Focus Session state from Kotlin in case the user toggled it from Android Quick Settings Tile.
+ */
+export function pullQuickTileFocusState(): void {
+  const nativeEndMs = getFocusEndEpochMs();
+  const snap = getGuardianSnapshot();
+  if (nativeEndMs !== snap.settings.focusEndEpochMs) {
+    initDatabase();
+    getDb().runSync(
+      'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      ['focus_end_epoch_ms', String(nativeEndMs)]
+    );
+    invalidateSnapshotCache();
+  }
 }
 
 export function syncDatabaseToNative(): GuardianStateSnapshot {
@@ -316,6 +375,7 @@ export function syncDatabaseToNative(): GuardianStateSnapshot {
   syncConfig(
     activePackages,
     activeUrls,
+    snapshot.settings.blockedShortPlatforms,
     snapshot.settings.blockUnmappedBrowsers,
     snapshot.settings.strictMode,
     snapshot.settings.frictionMode,

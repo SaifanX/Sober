@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   AppState,
   Pressable,
@@ -14,6 +14,8 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
+  clearBorrowedMinutesToday,
+  getBorrowedMinutesToday,
   getInterceptCountToday,
   getInterceptEventsToday,
   getPermissionStatuses,
@@ -29,6 +31,7 @@ import { TactileButton } from '../components/TactileButton';
 import {
   getGuardianSnapshot,
   GuardianStateSnapshot,
+  pullQuickTileFocusState,
   setSetting,
 } from '../db/database';
 import { M3_COLORS, M3_SHAPE } from '../theme/tokens';
@@ -46,6 +49,38 @@ function formatCountdown(msRemaining: number): string {
   return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
+const FocusCountdownText = memo(function FocusCountdownText({
+  endEpochMs,
+  onCompleted,
+}: {
+  endEpochMs: number;
+  onCompleted: () => void;
+}) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const remainingMs = Math.max(0, endEpochMs - nowMs);
+  const isActive = endEpochMs > 0 && remainingMs > 0;
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (endEpochMs <= Date.now()) return;
+    const id = setInterval(() => {
+      const t = Date.now();
+      setNowMs(t);
+      if (t >= endEpochMs) {
+        clearInterval(id);
+        onCompleted();
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [endEpochMs, onCompleted]);
+
+  return (
+    <Text style={styles.heroTimer}>
+      {isActive ? formatCountdown(remainingMs) : 'Ready'}
+    </Text>
+  );
+});
+
 export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   const navigation = useNavigation<any>();
   const [snapshot, setSnapshot] = useState<GuardianStateSnapshot>(() =>
@@ -57,7 +92,9 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   const [interceptsToday, setInterceptsToday] = useState<number>(() =>
     getInterceptCountToday()
   );
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [borrowedMinutes, setBorrowedMinutes] = useState<number>(() =>
+    getBorrowedMinutesToday()
+  );
   const [hasAiKey, setHasAiKey] = useState(false);
   const [aiModalVisible, setAiModalVisible] = useState(false);
   const [mirrorLoading, setMirrorLoading] = useState(false);
@@ -67,10 +104,12 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   );
 
   const reloadState = useCallback(() => {
+    pullQuickTileFocusState();
     const next = getGuardianSnapshot();
     setSnapshot(next);
     setFocusLabelInput(next.settings.focusLabel);
     setInterceptsToday(getInterceptCountToday());
+    setBorrowedMinutes(getBorrowedMinutesToday());
     setPermissions(getPermissionStatuses());
     void getStoredApiKey().then((k) => setHasAiKey(Boolean(k)));
   }, []);
@@ -90,23 +129,21 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
     return () => sub.remove();
   }, [reloadState]);
 
-  const remainingMs = Math.max(0, snapshot.settings.focusEndEpochMs - nowMs);
-  const isFocusActive = remainingMs > 0;
+  const isFocusActive = snapshot.settings.focusEndEpochMs > Date.now();
 
-  useEffect(() => {
-    if (!isFocusActive) return;
-    const id = setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => clearInterval(id);
-  }, [isFocusActive]);
+  const handleSessionCompleted = useCallback(() => {
+    clearBorrowedMinutesToday();
+    setSetting('focus_end_epoch_ms', '0');
+    reloadState();
+  }, [reloadState]);
 
   const startFocusSession = (minutes: number) => {
     const cleanLabel = focusLabelInput.trim() || 'Deep Focus';
-    const endMs = Date.now() + minutes * 60 * 1000;
+    const debt = getBorrowedMinutesToday();
+    const totalMinutes = minutes + debt;
+    const endMs = Date.now() + totalMinutes * 60 * 1000;
     setSetting('focus_label', cleanLabel);
     setSetting('focus_end_epoch_ms', String(endMs));
-    setNowMs(Date.now());
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     reloadState();
 
@@ -152,6 +189,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
     !permissions.accessibility || !permissions.overlay;
   const activePackageCount = snapshot.packages.filter((p) => p.enabled).length;
   const activeUrlCount = snapshot.urls.filter((u) => u.enabled).length;
+  const activeShortsCount = snapshot.settings.blockedShortPlatforms.length;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -165,7 +203,8 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           <View style={styles.brandGroup}>
             <Text style={styles.appTitle}>Sober</Text>
             <Text style={styles.appSubtitle}>
-              {activePackageCount} apps · {activeUrlCount} URLs guarded
+              {activePackageCount} apps · {activeShortsCount} feeds ·{' '}
+              {activeUrlCount} URLs
             </Text>
           </View>
 
@@ -242,13 +281,28 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           </Pressable>
         ) : null}
 
+        {/* Borrowed Time Debt Banner */}
+        {borrowedMinutes > 0 ? (
+          <View style={styles.debtBanner}>
+            <MaterialIcons
+              name="schedule"
+              size={20}
+              color={M3_COLORS.onTertiaryContainer}
+            />
+            <View style={styles.setupTextWrap}>
+              <Text style={styles.setupTitle}>
+                {borrowedMinutes}m Focus Debt
+              </Text>
+              <Text style={styles.setupBody}>
+                Added automatically onto your next Focus Session. Locks clear
+                when your screen turns off.
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
         {/* Hero Focus Card */}
-        <View
-          style={[
-            styles.heroCard,
-            isFocusActive && styles.heroCardActive,
-          ]}
-        >
+        <View style={[styles.heroCard, isFocusActive && styles.heroCardActive]}>
           <View style={styles.heroHeader}>
             <View
               style={[
@@ -284,13 +338,16 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
             </Text>
           </View>
 
-          <Text style={styles.heroTimer}>
-            {isFocusActive ? formatCountdown(remainingMs) : 'Ready'}
-          </Text>
+          <FocusCountdownText
+            endEpochMs={snapshot.settings.focusEndEpochMs}
+            onCompleted={handleSessionCompleted}
+          />
           <Text style={styles.heroSubtext}>
             {isFocusActive
               ? `${snapshot.settings.focusLabel} · Play Store & extra browsers locked`
-              : 'Selected apps and URLs are blocked automatically.'}
+              : borrowedMinutes > 0
+                ? `Next session includes +${borrowedMinutes}m borrowed time payback.`
+                : 'Quick toggle anytime from your Android Quick Settings tile.'}
           </Text>
 
           <TextInput
@@ -306,21 +363,23 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
 
           <View style={styles.presetRow}>
             <TactileButton
-              label="25 min"
+              label={borrowedMinutes > 0 ? `${25 + borrowedMinutes}m` : '25 min'}
               variant="filled"
               onPress={() => startFocusSession(25)}
               haptic="none"
               style={styles.presetBtn}
             />
             <TactileButton
-              label="1 hr"
+              label={borrowedMinutes > 0 ? `${60 + borrowedMinutes}m` : '1 hr'}
               variant="filled"
               onPress={() => startFocusSession(60)}
               haptic="none"
               style={styles.presetBtn}
             />
             <TactileButton
-              label="3 hr"
+              label={
+                borrowedMinutes > 0 ? `${180 + borrowedMinutes}m` : '3 hr'
+              }
               variant="filled"
               onPress={() => startFocusSession(180)}
               haptic="none"
@@ -344,13 +403,14 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           ) : null}
         </View>
 
-        {/* Strict Mode Switch Row */}
+        {/* Smart Strict Mode Switch Row */}
         <View style={styles.card}>
           <View style={styles.switchRow}>
             <View style={styles.switchTextWrap}>
               <Text style={styles.cardTitle}>Strict Mode</Text>
               <Text style={styles.cardSubtitle}>
-                Locks Android Settings and disables ending focus sessions early.
+                Blocks tampering with Sober inside Settings while keeping Wi-Fi
+                and Bluetooth accessible.
               </Text>
             </View>
             <Switch
@@ -531,6 +591,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+  debtBanner: {
+    backgroundColor: M3_COLORS.tertiaryContainer,
+    borderRadius: M3_SHAPE.large,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
   setupTextWrap: {
     flex: 1,
   },
@@ -543,7 +611,7 @@ const styles = StyleSheet.create({
     color: M3_COLORS.onTertiaryContainer,
     fontSize: 12,
     marginTop: 2,
-    opacity: 0.9,
+    opacity: 0.92,
   },
   heroCard: {
     backgroundColor: M3_COLORS.surfaceContainer,

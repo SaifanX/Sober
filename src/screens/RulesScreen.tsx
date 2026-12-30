@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  FlatList,
   Pressable,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -16,6 +16,7 @@ import {
   FrictionMode,
   getInstalledApps,
   InstalledAppInfo,
+  ShortPlatformKey,
 } from '../../modules/guardian-blocker';
 import {
   buildRulesFromNaturalLanguage,
@@ -30,6 +31,7 @@ import {
   removeBlockedUrl,
   rotateSentenceFromPool,
   setSetting,
+  toggleShortPlatform,
   upsertBlockedPackage,
   upsertBlockedUrl,
 } from '../db/database';
@@ -39,6 +41,75 @@ const SUGGESTED_PACKAGES: InstalledAppInfo[] = [
   { label: 'Instagram', packageName: 'com.instagram.android' },
   { label: 'YouTube', packageName: 'com.google.android.youtube' },
 ];
+
+const SHORT_FEED_TOGGLES: Array<{
+  key: ShortPlatformKey;
+  label: string;
+  sub: string;
+}> = [
+  {
+    key: 'ig_reels',
+    label: 'Instagram Reels',
+    sub: 'Blocks Reels inside native Instagram while keeping DMs open',
+  },
+  {
+    key: 'ig_explore',
+    label: 'Instagram Explore',
+    sub: 'Blocks Explore & search feed inside native Instagram',
+  },
+  {
+    key: 'yt_shorts',
+    label: 'YouTube Shorts',
+    sub: 'Blocks Shorts player inside native YouTube & browsers',
+  },
+  {
+    key: 'snap_spotlight',
+    label: 'Snapchat Spotlight',
+    sub: 'Blocks Spotlight & Discover feeds inside Snapchat',
+  },
+  {
+    key: 'reddit_shorts',
+    label: 'Reddit Vertical Video',
+    sub: 'Blocks full-screen video feed inside Reddit',
+  },
+];
+
+const InstalledAppRow = memo(function InstalledAppRow({
+  app,
+  isBlocked,
+  onToggle,
+}: {
+  app: InstalledAppInfo;
+  isBlocked: boolean;
+  onToggle: (app: InstalledAppInfo, next: boolean) => void;
+}) {
+  return (
+    <View style={styles.appRowCard}>
+      <View style={styles.itemTextWrap}>
+        <Text style={styles.rowTitle} numberOfLines={1}>
+          {app.label}
+        </Text>
+        <Text
+          style={styles.pkgText}
+          numberOfLines={1}
+          ellipsizeMode="middle"
+        >
+          {app.packageName}
+        </Text>
+      </View>
+      <Switch
+        value={isBlocked}
+        onValueChange={(val) => onToggle(app, val)}
+        trackColor={{
+          false: M3_COLORS.surfaceContainerHighest,
+          true: M3_COLORS.primary,
+        }}
+        thumbColor={isBlocked ? M3_COLORS.onPrimary : M3_COLORS.outline}
+        style={styles.switchControl}
+      />
+    </View>
+  );
+});
 
 export function RulesScreen() {
   const [snapshot, setSnapshot] = useState<GuardianStateSnapshot>(() =>
@@ -67,7 +138,6 @@ export function RulesScreen() {
   useFocusEffect(
     useCallback(() => {
       reload();
-      void getInstalledApps().then(setInstalledApps);
     }, [reload])
   );
 
@@ -82,6 +152,11 @@ export function RulesScreen() {
     }
     return map;
   }, [snapshot.packages]);
+
+  const shortPlatformSet = useMemo(
+    () => new Set(snapshot.settings.blockedShortPlatforms),
+    [snapshot.settings.blockedShortPlatforms]
+  );
 
   const mergedApps = useMemo(() => {
     const byPkg = new Map<string, InstalledAppInfo>();
@@ -135,11 +210,14 @@ export function RulesScreen() {
     reload();
   };
 
-  const handleTogglePackage = (app: InstalledAppInfo, enabled: boolean) => {
-    upsertBlockedPackage(app.packageName, app.label, enabled);
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    reload();
-  };
+  const handleTogglePackage = useCallback(
+    (app: InstalledAppInfo, enabled: boolean) => {
+      upsertBlockedPackage(app.packageName, app.label, enabled);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      reload();
+    },
+    [reload]
+  );
 
   const handleAddUrl = () => {
     if (upsertBlockedUrl(urlInput, true)) {
@@ -204,123 +282,265 @@ export function RulesScreen() {
     reload();
   };
 
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
-        <Text style={styles.screenTitle}>Blocking Rules</Text>
+  const listHeader = (
+    <View style={styles.headerContent}>
+      <Text style={styles.screenTitle}>Blocking Rules</Text>
 
-        {/* M3 Segmented Lock Mode */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Lock Style</Text>
-          <View style={styles.segmentedBar}>
-            <Pressable
-              onPress={() => handleSelectMode('friction')}
-              style={[
-                styles.segment,
-                snapshot.settings.frictionMode === 'friction' &&
-                  styles.segmentSelected,
-              ]}
-            >
-              {snapshot.settings.frictionMode === 'friction' ? (
-                <MaterialIcons
-                  name="check"
-                  size={16}
-                  color={M3_COLORS.onSecondaryContainer}
-                />
-              ) : null}
-              <Text
-                style={[
-                  styles.segmentText,
-                  snapshot.settings.frictionMode === 'friction' &&
-                    styles.segmentTextSelected,
-                ]}
-              >
-                Friction Gate
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => handleSelectMode('hard_lock')}
-              style={[
-                styles.segment,
-                snapshot.settings.frictionMode === 'hard_lock' &&
-                  styles.segmentSelected,
-              ]}
-            >
-              {snapshot.settings.frictionMode === 'hard_lock' ? (
-                <MaterialIcons
-                  name="check"
-                  size={16}
-                  color={M3_COLORS.onSecondaryContainer}
-                />
-              ) : null}
-              <Text
-                style={[
-                  styles.segmentText,
-                  snapshot.settings.frictionMode === 'hard_lock' &&
-                    styles.segmentTextSelected,
-                ]}
-              >
-                Hard Lock
-              </Text>
-            </Pressable>
-          </View>
-
-          <Text style={styles.fieldLabel}>Unlock Phrase (Friction Gate)</Text>
-          <TextInput
-            value={sentenceDraft}
-            onChangeText={setSentenceDraft}
-            onEndEditing={() => {
-              if (sentenceDraft.trim().length > 0) {
-                setSetting('unlock_sentence', sentenceDraft.trim());
-                reload();
-              }
-            }}
-            multiline
-            placeholderTextColor={M3_COLORS.outline}
-            style={styles.sentenceInput}
-          />
-
-          {hasAiKey ? (
-            <View style={styles.row}>
-              <TactileButton
-                label={poolLoading ? 'Generating...' : 'Generate AI Pool (12)'}
-                variant="tonal"
-                icon="auto-awesome"
-                disabled={poolLoading}
-                onPress={() => void handleGeneratePool()}
-                style={styles.flexBtn}
+      {/* M3 Segmented Lock Mode */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Lock Style</Text>
+        <View style={styles.segmentedBar}>
+          <Pressable
+            onPress={() => handleSelectMode('friction')}
+            style={[
+              styles.segment,
+              snapshot.settings.frictionMode === 'friction' &&
+                styles.segmentSelected,
+            ]}
+          >
+            {snapshot.settings.frictionMode === 'friction' ? (
+              <MaterialIcons
+                name="check"
+                size={16}
+                color={M3_COLORS.onSecondaryContainer}
               />
-              {snapshot.settings.aiSentencePool.length > 0 ? (
-                <TactileButton
-                  label={`Rotate (${snapshot.settings.aiSentencePool.length})`}
-                  variant="outlined"
-                  onPress={handleRotatePool}
-                />
-              ) : null}
+            ) : null}
+            <Text
+              style={[
+                styles.segmentText,
+                snapshot.settings.frictionMode === 'friction' &&
+                  styles.segmentTextSelected,
+              ]}
+            >
+              Friction Gate
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => handleSelectMode('hard_lock')}
+            style={[
+              styles.segment,
+              snapshot.settings.frictionMode === 'hard_lock' &&
+                styles.segmentSelected,
+            ]}
+          >
+            {snapshot.settings.frictionMode === 'hard_lock' ? (
+              <MaterialIcons
+                name="check"
+                size={16}
+                color={M3_COLORS.onSecondaryContainer}
+              />
+            ) : null}
+            <Text
+              style={[
+                styles.segmentText,
+                snapshot.settings.frictionMode === 'hard_lock' &&
+                  styles.segmentTextSelected,
+              ]}
+            >
+              Hard Lock
+            </Text>
+          </Pressable>
+        </View>
+
+        <Text style={styles.fieldLabel}>Unlock Phrase (Friction Gate)</Text>
+        <TextInput
+          value={sentenceDraft}
+          onChangeText={setSentenceDraft}
+          onEndEditing={() => {
+            if (sentenceDraft.trim().length > 0) {
+              setSetting('unlock_sentence', sentenceDraft.trim());
+              reload();
+            }
+          }}
+          multiline
+          placeholderTextColor={M3_COLORS.outline}
+          style={styles.sentenceInput}
+        />
+
+        {hasAiKey ? (
+          <View style={styles.row}>
+            <TactileButton
+              label={poolLoading ? 'Generating...' : 'Generate AI Pool (12)'}
+              variant="tonal"
+              icon="auto-awesome"
+              disabled={poolLoading}
+              onPress={() => void handleGeneratePool()}
+              style={styles.flexBtn}
+            />
+            {snapshot.settings.aiSentencePool.length > 0 ? (
+              <TactileButton
+                label={`Rotate (${snapshot.settings.aiSentencePool.length})`}
+                variant="outlined"
+                onPress={handleRotatePool}
+              />
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+
+      {/* In-App Short-Form Content Blocking (Zero full-app lockout needed) */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Block In-App Shorts & Reels</Text>
+        <Text style={styles.cardSubtitle}>
+          Automatically press back when short-form feeds open inside native
+          apps—even if the main app isn't blocked.
+        </Text>
+        {SHORT_FEED_TOGGLES.map((item) => {
+          const enabled = shortPlatformSet.has(item.key);
+          return (
+            <View key={item.key} style={styles.itemRow}>
+              <View style={styles.itemTextWrap}>
+                <Text style={styles.rowTitle}>{item.label}</Text>
+                <Text style={styles.pkgText}>{item.sub}</Text>
+              </View>
+              <Switch
+                value={enabled}
+                onValueChange={(val) => {
+                  toggleShortPlatform(item.key, val);
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  reload();
+                }}
+                trackColor={{
+                  false: M3_COLORS.surfaceContainerHighest,
+                  true: M3_COLORS.primary,
+                }}
+                thumbColor={enabled ? M3_COLORS.onPrimary : M3_COLORS.outline}
+                style={styles.switchControl}
+              />
+            </View>
+          );
+        })}
+      </View>
+
+      {/* Unmapped Browsers */}
+      <View style={styles.card}>
+        <View style={styles.switchRow}>
+          <View style={styles.switchTextWrap}>
+            <Text style={styles.cardTitle}>Block Alternate Browsers</Text>
+            <Text style={styles.cardSubtitle}>
+              Pauses non-Chrome browsers discovered on your device during active
+              focus sessions.
+            </Text>
+          </View>
+          <Switch
+            value={snapshot.settings.blockUnmappedBrowsers}
+            onValueChange={(val) => {
+              setSetting('block_unmapped_browsers', val ? '1' : '0');
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              reload();
+            }}
+            trackColor={{
+              false: M3_COLORS.surfaceContainerHighest,
+              true: M3_COLORS.primary,
+            }}
+            thumbColor={
+              snapshot.settings.blockUnmappedBrowsers
+                ? M3_COLORS.onPrimary
+                : M3_COLORS.outline
+            }
+            style={styles.switchControl}
+          />
+        </View>
+      </View>
+
+      {/* Optional BYOK AI Rule Assistant */}
+      {hasAiKey ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>AI Rule Assistant</Text>
+          <Text style={styles.cardSubtitle}>
+            Describe what you want blocked and review matched apps before
+            applying.
+          </Text>
+          <TextInput
+            value={nlPrompt}
+            onChangeText={setNlPrompt}
+            placeholder='e.g. "Block short-form video and shopping apps"'
+            placeholderTextColor={M3_COLORS.outline}
+            style={styles.input}
+          />
+          <TactileButton
+            label={nlLoading ? 'Mapping...' : 'Suggest Rules'}
+            variant="tonal"
+            icon="auto-awesome"
+            disabled={nlLoading || !nlPrompt.trim()}
+            onPress={() => void handleBuildRulesFromNl()}
+          />
+          {nlError ? <Text style={styles.errorText}>{nlError}</Text> : null}
+          {proposedDiff ? (
+            <View style={styles.diffBox}>
+              <Text style={styles.diffRationale}>{proposedDiff.rationale}</Text>
+              <Text style={styles.diffItems}>
+                Apps:{' '}
+                {proposedDiff.packagesToBlock
+                  .map((p) => p.label)
+                  .join(', ') || 'None'}
+              </Text>
+              <Text style={styles.diffItems}>
+                URLs: {proposedDiff.urlPatternsToBlock.join(', ') || 'None'}
+              </Text>
+              <TactileButton
+                label="Apply Suggested Rules"
+                variant="filled"
+                onPress={applyProposedDiff}
+                haptic="none"
+              />
             </View>
           ) : null}
         </View>
+      ) : null}
 
-        {/* Unmapped Browsers */}
-        <View style={styles.card}>
-          <View style={styles.switchRow}>
-            <View style={styles.switchTextWrap}>
-              <Text style={styles.cardTitle}>Block Alternate Browsers</Text>
-              <Text style={styles.cardSubtitle}>
-                Pauses Firefox, Brave, Opera, Edge, Samsung Internet & DuckDuckGo
-                during active focus sessions.
+      {/* Blocked URLs */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Blocked URLs & Paths</Text>
+        <View style={styles.addRow}>
+          <TextInput
+            value={urlInput}
+            onChangeText={setUrlInput}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="e.g. m.youtube.com/shorts"
+            placeholderTextColor={M3_COLORS.outline}
+            style={[styles.input, styles.flexInput]}
+            onSubmitEditing={handleAddUrl}
+          />
+          <TactileButton
+            label="Add"
+            variant="filled"
+            onPress={handleAddUrl}
+            haptic="none"
+          />
+        </View>
+
+        {snapshot.urls.map((item) => (
+          <View key={item.pattern} style={styles.itemRow}>
+            <View style={styles.itemTextWrap}>
+              <Text
+                style={styles.pkgText}
+                numberOfLines={1}
+                ellipsizeMode="middle"
+              >
+                {item.pattern}
               </Text>
             </View>
+            <Pressable
+              onPress={() => {
+                removeBlockedUrl(item.pattern);
+                reload();
+              }}
+              style={styles.deleteBtn}
+              accessibilityRole="button"
+            >
+              <MaterialIcons
+                name="delete-outline"
+                size={20}
+                color={M3_COLORS.error}
+              />
+            </Pressable>
             <Switch
-              value={snapshot.settings.blockUnmappedBrowsers}
+              value={item.enabled}
               onValueChange={(val) => {
-                setSetting('block_unmapped_browsers', val ? '1' : '0');
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                upsertBlockedUrl(item.pattern, val);
                 reload();
               }}
               trackColor={{
@@ -328,173 +548,50 @@ export function RulesScreen() {
                 true: M3_COLORS.primary,
               }}
               thumbColor={
-                snapshot.settings.blockUnmappedBrowsers
-                  ? M3_COLORS.onPrimary
-                  : M3_COLORS.outline
+                item.enabled ? M3_COLORS.onPrimary : M3_COLORS.outline
               }
               style={styles.switchControl}
             />
           </View>
-        </View>
+        ))}
+      </View>
 
-        {/* Optional BYOK AI Rule Assistant */}
-        {hasAiKey ? (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>AI Rule Assistant</Text>
-            <Text style={styles.cardSubtitle}>
-              Describe what you want blocked and review matched apps before
-              applying.
-            </Text>
-            <TextInput
-              value={nlPrompt}
-              onChangeText={setNlPrompt}
-              placeholder='e.g. "Block short-form video and shopping apps"'
-              placeholderTextColor={M3_COLORS.outline}
-              style={styles.input}
-            />
-            <TactileButton
-              label={nlLoading ? 'Mapping...' : 'Suggest Rules'}
-              variant="tonal"
-              icon="auto-awesome"
-              disabled={nlLoading || !nlPrompt.trim()}
-              onPress={() => void handleBuildRulesFromNl()}
-            />
-            {nlError ? <Text style={styles.errorText}>{nlError}</Text> : null}
-            {proposedDiff ? (
-              <View style={styles.diffBox}>
-                <Text style={styles.diffRationale}>{proposedDiff.rationale}</Text>
-                <Text style={styles.diffItems}>
-                  Apps:{' '}
-                  {proposedDiff.packagesToBlock
-                    .map((p) => p.label)
-                    .join(', ') || 'None'}
-                </Text>
-                <Text style={styles.diffItems}>
-                  URLs: {proposedDiff.urlPatternsToBlock.join(', ') || 'None'}
-                </Text>
-                <TactileButton
-                  label="Apply Suggested Rules"
-                  variant="filled"
-                  onPress={applyProposedDiff}
-                  haptic="none"
-                />
-              </View>
-            ) : null}
-          </View>
-        ) : null}
+      {/* Installed Apps Header */}
+      <View style={styles.appsSectionHeader}>
+        <Text style={styles.cardTitle}>Installed Apps</Text>
+        <TextInput
+          value={appFilter}
+          onChangeText={setAppFilter}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder="Search apps or package names..."
+          placeholderTextColor={M3_COLORS.outline}
+          style={styles.input}
+        />
+      </View>
+    </View>
+  );
 
-        {/* Blocked URLs */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Blocked URLs & Paths</Text>
-          <View style={styles.addRow}>
-            <TextInput
-              value={urlInput}
-              onChangeText={setUrlInput}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder="e.g. m.youtube.com/shorts"
-              placeholderTextColor={M3_COLORS.outline}
-              style={[styles.input, styles.flexInput]}
-              onSubmitEditing={handleAddUrl}
-            />
-            <TactileButton
-              label="Add"
-              variant="filled"
-              onPress={handleAddUrl}
-              haptic="none"
-            />
-          </View>
-
-          {snapshot.urls.map((item) => (
-            <View key={item.pattern} style={styles.itemRow}>
-              <View style={styles.itemTextWrap}>
-                <Text
-                  style={styles.pkgText}
-                  numberOfLines={1}
-                  ellipsizeMode="middle"
-                >
-                  {item.pattern}
-                </Text>
-              </View>
-              <Pressable
-                onPress={() => {
-                  removeBlockedUrl(item.pattern);
-                  reload();
-                }}
-                style={styles.deleteBtn}
-                accessibilityRole="button"
-              >
-                <MaterialIcons
-                  name="delete-outline"
-                  size={20}
-                  color={M3_COLORS.error}
-                />
-              </Pressable>
-              <Switch
-                value={item.enabled}
-                onValueChange={(val) => {
-                  upsertBlockedUrl(item.pattern, val);
-                  reload();
-                }}
-                trackColor={{
-                  false: M3_COLORS.surfaceContainerHighest,
-                  true: M3_COLORS.primary,
-                }}
-                thumbColor={
-                  item.enabled ? M3_COLORS.onPrimary : M3_COLORS.outline
-                }
-                style={styles.switchControl}
-              />
-            </View>
-          ))}
-        </View>
-
-        {/* Installed Apps */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Installed Apps</Text>
-          <TextInput
-            value={appFilter}
-            onChangeText={setAppFilter}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder="Search apps or package names..."
-            placeholderTextColor={M3_COLORS.outline}
-            style={styles.input}
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <FlatList
+        data={mergedApps}
+        keyExtractor={(item) => item.packageName}
+        ListHeaderComponent={listHeader}
+        renderItem={({ item }) => (
+          <InstalledAppRow
+            app={item}
+            isBlocked={Boolean(blockedPackageMap.get(item.packageName))}
+            onToggle={handleTogglePackage}
           />
-
-          {mergedApps.map((app) => {
-            const isBlocked = Boolean(blockedPackageMap.get(app.packageName));
-            return (
-              <View key={app.packageName} style={styles.itemRow}>
-                <View style={styles.itemTextWrap}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    {app.label}
-                  </Text>
-                  <Text
-                    style={styles.pkgText}
-                    numberOfLines={1}
-                    ellipsizeMode="middle"
-                  >
-                    {app.packageName}
-                  </Text>
-                </View>
-                <Switch
-                  value={isBlocked}
-                  onValueChange={(val) => handleTogglePackage(app, val)}
-                  trackColor={{
-                    false: M3_COLORS.surfaceContainerHighest,
-                    true: M3_COLORS.primary,
-                  }}
-                  thumbColor={
-                    isBlocked ? M3_COLORS.onPrimary : M3_COLORS.outline
-                  }
-                  style={styles.switchControl}
-                />
-              </View>
-            );
-          })}
-        </View>
-      </ScrollView>
+        )}
+        contentContainerStyle={styles.listContainer}
+        showsVerticalScrollIndicator={false}
+        initialNumToRender={12}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+        removeClippedSubviews
+      />
     </SafeAreaView>
   );
 }
@@ -504,13 +601,13 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: M3_COLORS.background,
   },
-  scroll: {
-    flex: 1,
-  },
-  content: {
+  listContainer: {
     padding: 18,
     paddingBottom: 36,
+  },
+  headerContent: {
     gap: 14,
+    marginBottom: 8,
   },
   screenTitle: {
     color: M3_COLORS.onSurface,
@@ -522,6 +619,26 @@ const styles = StyleSheet.create({
     borderRadius: M3_SHAPE.large,
     padding: 18,
     gap: 12,
+  },
+  appsSectionHeader: {
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderTopLeftRadius: M3_SHAPE.large,
+    borderTopRightRadius: M3_SHAPE.large,
+    paddingHorizontal: 18,
+    paddingTop: 18,
+    paddingBottom: 12,
+    gap: 12,
+  },
+  appRowCard: {
+    backgroundColor: M3_COLORS.surfaceContainer,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: M3_COLORS.outlineVariant,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 56,
   },
   cardTitle: {
     color: M3_COLORS.onSurface,
