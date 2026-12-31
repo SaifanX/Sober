@@ -3,9 +3,7 @@ package expo.modules.guardianblocker
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * Inspects official & alternative social apps for addictive short-form feeds
- * (Reels, Explore, YouTube Shorts, Snapchat Spotlight/Discover, Reddit vertical pager)
- * without blocking the rest of the app (DMs, Search, subscriptions).
+ * Detects addictive short-form feeds inside native apps across multiple OEM/app-version view IDs.
  */
 object ShortsPlatformManager {
   const val KEY_IG_REELS = "ig_reels"
@@ -18,6 +16,26 @@ object ShortsPlatformManager {
   private const val YOUTUBE_PKG = "com.google.android.youtube"
   private const val SNAPCHAT_PKG = "com.snapchat.android"
   private const val REDDIT_PKG = "com.reddit.frontpage"
+
+  private val IG_REELS_IDS = listOf(
+    "com.instagram.android:id/clips_video_container",
+    "com.instagram.android:id/clips_viewer_view_pager2",
+    "com.instagram.android:id/clips_swipe_refresh_container",
+    "com.instagram.android:id/clips_media_component"
+  )
+
+  private val IG_EXPLORE_IDS = listOf(
+    "com.instagram.android:id/action_bar_search_edit_text",
+    "com.instagram.android:id/explore_grid_view",
+    "com.instagram.android:id/search_tab"
+  )
+
+  private val YT_SHORTS_SUFFIXES = listOf(
+    ":id/reel_player_underlay",
+    ":id/reel_watch_fragment_root",
+    ":id/reel_recycler",
+    ":id/shorts_player_container"
+  )
 
   private val INSTAGRAM_SHORTS_URLS = listOf("instagram.com/reels")
   private val INSTAGRAM_EXPLORE_URLS = listOf("instagram.com/explore")
@@ -39,9 +57,6 @@ object ShortsPlatformManager {
     }
   }
 
-  /**
-   * Returns a human-readable label if short-form feed is currently open inside a native app.
-   */
   fun detectOpenShortFeed(
     packageName: String,
     root: AccessibilityNodeInfo,
@@ -51,12 +66,12 @@ object ShortsPlatformManager {
 
     if (packageName == INSTAGRAM_PKG) {
       if (enabledFeatures.contains(KEY_IG_REELS) &&
-        hasNodeById(root, "com.instagram.android:id/clips_video_container")
+        IG_REELS_IDS.any { hasNodeById(root, it) }
       ) {
         return "Instagram Reels"
       }
       if (enabledFeatures.contains(KEY_IG_EXPLORE) &&
-        hasNodeById(root, "com.instagram.android:id/action_bar_search_edit_text")
+        IG_EXPLORE_IDS.any { hasNodeById(root, it) }
       ) {
         return "Instagram Explore"
       }
@@ -64,7 +79,7 @@ object ShortsPlatformManager {
 
     if (packageName == YOUTUBE_PKG || packageName.contains("youtube")) {
       if (enabledFeatures.contains(KEY_YT_SHORTS) &&
-        hasNodeById(root, "$packageName:id/reel_player_underlay")
+        YT_SHORTS_SUFFIXES.any { hasNodeById(root, "$packageName$it") }
       ) {
         return "YouTube Shorts"
       }

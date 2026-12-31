@@ -1,5 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import {
+  FocusScheduleRule,
   FrictionMode,
   getFocusEndEpochMs,
   ShortPlatformKey,
@@ -7,7 +8,7 @@ import {
 } from '../../modules/guardian-blocker';
 
 export const DEFAULT_UNLOCK_SENTENCE =
-  'I choose long term clarity over short term distraction and commit to finishing what I started';
+  'I am choosing my real priorities over autopilot scrolling right now';
 
 export type AiProvider = 'gemini' | 'openai' | 'openai_compatible';
 
@@ -20,11 +21,6 @@ export interface BlockedPackageRule {
 export interface BlockedUrlRule {
   pattern: string;
   enabled: boolean;
-}
-
-export interface SelectorOverrides {
-  instagramHideCss?: string;
-  youtubeHideCss?: string;
 }
 
 export interface DailyMirrorCache {
@@ -40,8 +36,9 @@ export interface GuardianSettings {
   focusEndEpochMs: number;
   focusLabel: string;
   blockedShortPlatforms: ShortPlatformKey[];
+  dailyLimits: Record<string, number>;
+  schedules: FocusScheduleRule[];
   aiSentencePool: string[];
-  aiSelectorOverrides: SelectorOverrides;
   aiDailyMirror: DailyMirrorCache | null;
   aiProvider: AiProvider;
   aiBaseUrl: string;
@@ -71,6 +68,25 @@ const DEFAULT_SHORT_PLATFORMS: ShortPlatformKey[] = [
   'ig_reels',
   'ig_explore',
   'yt_shorts',
+];
+
+const DEFAULT_SCHEDULES: FocusScheduleRule[] = [
+  {
+    id: 'night_winddown',
+    label: 'Night Wind-Down',
+    startMinutes: 23 * 60,
+    endMinutes: 7 * 60,
+    daysMask: 127,
+    enabled: false,
+  },
+  {
+    id: 'morning_focus',
+    label: 'Morning Deep Work',
+    startMinutes: 9 * 60,
+    endMinutes: 12 * 60,
+    daysMask: 62, // Mon-Fri
+    enabled: false,
+  },
 ];
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
@@ -127,13 +143,14 @@ export function initDatabase(): void {
       const defaults: Array<[string, string]> = [
         ['block_unmapped_browsers', '1'],
         ['strict_mode', '0'],
-        ['friction_mode', 'friction'],
+        ['friction_mode', 'hold_10s'],
         ['unlock_sentence', DEFAULT_UNLOCK_SENTENCE],
         ['focus_end_epoch_ms', '0'],
         ['focus_label', 'Deep Focus'],
         ['blocked_short_platforms', JSON.stringify(DEFAULT_SHORT_PLATFORMS)],
+        ['daily_limits_map', '{}'],
+        ['focus_schedules', JSON.stringify(DEFAULT_SCHEDULES)],
         ['ai_sentence_pool', '[]'],
-        ['ai_selector_overrides', '{}'],
         ['ai_daily_mirror', 'null'],
         ['ai_provider', 'gemini'],
         ['ai_base_url', 'https://generativelanguage.googleapis.com/v1beta'],
@@ -207,7 +224,11 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
   const settingsMap = getSettingMap();
 
   const frictionMode: FrictionMode =
-    settingsMap.friction_mode === 'hard_lock' ? 'hard_lock' : 'friction';
+    settingsMap.friction_mode === 'hard_lock'
+      ? 'hard_lock'
+      : settingsMap.friction_mode === 'friction'
+        ? 'friction'
+        : 'hold_10s';
 
   const aiProvider: AiProvider =
     settingsMap.ai_provider === 'openai_compatible'
@@ -232,11 +253,15 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
       settingsMap.blocked_short_platforms,
       DEFAULT_SHORT_PLATFORMS
     ),
-    aiSentencePool: parseJsonSafe<string[]>(settingsMap.ai_sentence_pool, []),
-    aiSelectorOverrides: parseJsonSafe<SelectorOverrides>(
-      settingsMap.ai_selector_overrides,
+    dailyLimits: parseJsonSafe<Record<string, number>>(
+      settingsMap.daily_limits_map,
       {}
     ),
+    schedules: parseJsonSafe<FocusScheduleRule[]>(
+      settingsMap.focus_schedules,
+      DEFAULT_SCHEDULES
+    ),
+    aiSentencePool: parseJsonSafe<string[]>(settingsMap.ai_sentence_pool, []),
     aiDailyMirror: parseJsonSafe<DailyMirrorCache | null>(
       settingsMap.ai_daily_mirror,
       null
@@ -285,6 +310,20 @@ export function toggleShortPlatform(
     nextSet.delete(key);
   }
   setSetting('blocked_short_platforms', JSON.stringify(Array.from(nextSet)));
+}
+
+export function setAppDailyLimit(packageName: string, limitMinutes: number): void {
+  const current = { ...getGuardianSnapshot().settings.dailyLimits };
+  if (limitMinutes > 0) {
+    current[packageName] = limitMinutes;
+  } else {
+    delete current[packageName];
+  }
+  setSetting('daily_limits_map', JSON.stringify(current));
+}
+
+export function saveSchedules(schedules: FocusScheduleRule[]): void {
+  setSetting('focus_schedules', JSON.stringify(schedules));
 }
 
 export function upsertBlockedPackage(
@@ -347,9 +386,6 @@ export function rotateSentenceFromPool(): string | null {
   return nextSentence;
 }
 
-/**
- * Pulls Focus Session state from Kotlin in case the user toggled it from Android Quick Settings Tile.
- */
 export function pullQuickTileFocusState(): void {
   const nativeEndMs = getFocusEndEpochMs();
   const snap = getGuardianSnapshot();
@@ -376,6 +412,8 @@ export function syncDatabaseToNative(): GuardianStateSnapshot {
     activePackages,
     activeUrls,
     snapshot.settings.blockedShortPlatforms,
+    JSON.stringify(snapshot.settings.dailyLimits),
+    JSON.stringify(snapshot.settings.schedules),
     snapshot.settings.blockUnmappedBrowsers,
     snapshot.settings.strictMode,
     snapshot.settings.frictionMode,

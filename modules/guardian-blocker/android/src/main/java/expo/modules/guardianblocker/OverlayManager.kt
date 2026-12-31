@@ -1,5 +1,6 @@
 package expo.modules.guardianblocker
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
@@ -15,6 +16,7 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -22,6 +24,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -37,6 +40,7 @@ class OverlayManager(
   private var containerView: InterceptFrameLayout? = null
   private var activeToastView: View? = null
   private var dismissToastRunnable: Runnable? = null
+  private var holdTickRunnable: Runnable? = null
 
   @Volatile
   private var activeTargetKey: String? = null
@@ -98,6 +102,7 @@ class OverlayManager(
     }
   }
 
+  @SuppressLint("ClickableViewAccessibility")
   fun show(
     targetKey: String,
     sourcePackage: String,
@@ -111,6 +116,7 @@ class OverlayManager(
     isShowingOrPending = true
     activeTargetKey = targetKey
     activeSourcePackage = sourcePackage
+    GuardianStateStore.setOverlayDismissGuard()
 
     mainHandler.post {
       if (!isShowingOrPending || activeTargetKey != targetKey) {
@@ -125,8 +131,13 @@ class OverlayManager(
 
       detachViewOnly()
 
-      val hardLock =
-        forceHardLock || GuardianStateStore.frictionMode == GuardianStateStore.MODE_HARD_LOCK
+      val effectiveMode = if (forceHardLock) {
+        GuardianStateStore.MODE_HARD_LOCK
+      } else {
+        GuardianStateStore.frictionMode
+      }
+      val hardLock = effectiveMode == GuardianStateStore.MODE_HARD_LOCK
+      val holdMode = effectiveMode == GuardianStateStore.MODE_HOLD_10S
 
       val wrapper = InterceptFrameLayout(context) { true }
       val contentView =
@@ -139,6 +150,10 @@ class OverlayManager(
       val tvTargetSentence = contentView.findViewById<TextView>(R.id.tvTargetSentence)
       val tvTypoStatus = contentView.findViewById<TextView>(R.id.tvTypoStatus)
       val etFrictionInput = contentView.findViewById<EditText>(R.id.etFrictionInput)
+      val llHoldSection = contentView.findViewById<LinearLayout>(R.id.llHoldSection)
+      val pbHoldProgress = contentView.findViewById<ProgressBar>(R.id.pbHoldProgress)
+      val tvHoldStatus = contentView.findViewById<TextView>(R.id.tvHoldStatus)
+      val btnHoldUnlock = contentView.findViewById<Button>(R.id.btnHoldUnlock)
       val tvHardLockNotice = contentView.findViewById<TextView>(R.id.tvHardLockNotice)
       val btnReturnHome = contentView.findViewById<Button>(R.id.btnReturnHome)
 
@@ -152,31 +167,54 @@ class OverlayManager(
         onReturnHomeRequested()
       }
 
-      if (hardLock) {
-        tvModeSubtitle.text = "Hard Lock is active. Return to your home screen to continue."
-        llFrictionSection.visibility = View.GONE
-        tvHardLockNotice.visibility = View.VISIBLE
-      } else {
-        val targetSentence = GuardianStateStore.unlockSentence
-        val debt = GuardianStateStore.getBorrowedMinutesToday(context)
-        tvModeSubtitle.text = if (debt > 0) {
-          "Unlocking borrows 5m onto your ${debt}m focus debt (locks again on screen-off)."
-        } else {
-          "Unlocking borrows 5m onto your next Focus Session (locks again on screen-off)."
+      val debt = GuardianStateStore.getBorrowedMinutesToday(context)
+      when {
+        hardLock -> {
+          tvModeSubtitle.text = "Hard Lock is active. Return to your home screen."
+          llFrictionSection.visibility = View.GONE
+          llHoldSection.visibility = View.GONE
+          tvHardLockNotice.visibility = View.VISIBLE
         }
-        llFrictionSection.visibility = View.VISIBLE
-        tvHardLockNotice.visibility = View.GONE
-        tvTargetSentence.text = targetSentence
-        tvTypoStatus.text = "0 / ${targetSentence.length} characters"
-        tvTypoStatus.setTextColor(0xFFC4C6D0.toInt())
+        holdMode -> {
+          tvModeSubtitle.text = if (debt > 0) {
+            "Hold for 10s to borrow 5m (+${debt}m focus debt · locks on screen-off)."
+          } else {
+            "Hold for 10s to borrow a 5m pass (locks again on screen-off)."
+          }
+          llFrictionSection.visibility = View.GONE
+          tvHardLockNotice.visibility = View.GONE
+          llHoldSection.visibility = View.VISIBLE
+          pbHoldProgress.progress = 0
 
-        configureAntiCheatEditText(etFrictionInput)
-        attachFrictionWatcher(
-          editText = etFrictionInput,
-          statusText = tvTypoStatus,
-          targetSentence = targetSentence,
-          targetKey = targetKey
-        )
+          attachHoldHandler(
+            button = btnHoldUnlock,
+            progressBar = pbHoldProgress,
+            statusText = tvHoldStatus,
+            targetKey = targetKey
+          )
+        }
+        else -> {
+          val targetSentence = GuardianStateStore.unlockSentence
+          tvModeSubtitle.text = if (debt > 0) {
+            "Unlocking borrows 5m onto your ${debt}m focus debt (locks on screen-off)."
+          } else {
+            "Unlocking borrows 5m onto your next Focus Session (locks on screen-off)."
+          }
+          llHoldSection.visibility = View.GONE
+          tvHardLockNotice.visibility = View.GONE
+          llFrictionSection.visibility = View.VISIBLE
+          tvTargetSentence.text = targetSentence
+          tvTypoStatus.text = "0 / ${targetSentence.length} characters"
+          tvTypoStatus.setTextColor(0xFFC4C6D0.toInt())
+
+          configureAntiCheatEditText(etFrictionInput)
+          attachFrictionWatcher(
+            editText = etFrictionInput,
+            statusText = tvTypoStatus,
+            targetSentence = targetSentence,
+            targetKey = targetKey
+          )
+        }
       }
 
       val baseFlags =
@@ -184,7 +222,7 @@ class OverlayManager(
           WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
           WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
 
-      val flags = if (hardLock) {
+      val flags = if (hardLock || holdMode) {
         baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
       } else {
         baseFlags
@@ -208,7 +246,7 @@ class OverlayManager(
         containerView = wrapper
         registerOnBackCallback(wrapper)
 
-        if (!hardLock) {
+        if (!hardLock && !holdMode) {
           etFrictionInput.post {
             etFrictionInput.requestFocus()
             val imm =
@@ -235,12 +273,19 @@ class OverlayManager(
   }
 
   private fun resetState() {
+    stopHoldTimer()
     isShowingOrPending = false
     activeTargetKey = null
     activeSourcePackage = null
   }
 
+  private fun stopHoldTimer() {
+    holdTickRunnable?.let { mainHandler.removeCallbacks(it) }
+    holdTickRunnable = null
+  }
+
   private fun detachViewOnly() {
+    stopHoldTimer()
     val view = containerView ?: return
     unregisterOnBackCallback(view)
     try {
@@ -250,6 +295,66 @@ class OverlayManager(
     } catch (_: Exception) {
     } finally {
       containerView = null
+    }
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
+  private fun attachHoldHandler(
+    button: Button,
+    progressBar: ProgressBar,
+    statusText: TextView,
+    targetKey: String
+  ) {
+    var elapsedMs = 0L
+    val totalMs = 10_000L
+    val stepMs = 100L
+
+    button.setOnTouchListener { _, event ->
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          stopHoldTimer()
+          elapsedMs = 0L
+          progressBar.progress = 0
+          statusText.text = "Hold steady... 10s left"
+          statusText.setTextColor(0xFFA8C7FA.toInt())
+
+          val tick = object : Runnable {
+            override fun run() {
+              if (!isShowingOrPending) return
+              elapsedMs += stepMs
+              val pct = ((elapsedMs * 100L) / totalMs).toInt().coerceIn(0, 100)
+              progressBar.progress = pct
+              val secsLeft = ((totalMs - elapsedMs + 999L) / 1000L).coerceAtLeast(0L)
+              statusText.text = if (secsLeft > 0) "Hold steady... ${secsLeft}s left" else "Unlocked"
+
+              if (elapsedMs >= totalMs) {
+                stopHoldTimer()
+                GuardianStateStore.grantFiveMinuteGrace(context, targetKey)
+                dismissImmediate()
+              } else {
+                mainHandler.postDelayed(this, stepMs)
+              }
+            }
+          }
+          holdTickRunnable = tick
+          mainHandler.postDelayed(tick, stepMs)
+          true
+        }
+
+        MotionEvent.ACTION_UP,
+        MotionEvent.ACTION_CANCEL -> {
+          if (elapsedMs < totalMs) {
+            stopHoldTimer()
+            elapsedMs = 0L
+            progressBar.progress = 0
+            statusText.text = "Released early — press and hold for 10 seconds"
+            statusText.setTextColor(0xFFC4C6D0.toInt())
+          }
+          true
+        }
+
+        else -> false
+      }
     }
   }
 
@@ -280,11 +385,9 @@ class OverlayManager(
     targetSentence: String,
     targetKey: String
   ) {
-    var previousLength = 0
+    var previousValidText = ""
     editText.addTextChangedListener(object : TextWatcher {
-      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
-        previousLength = s?.length ?: 0
-      }
+      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
 
       override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
 
@@ -292,23 +395,32 @@ class OverlayManager(
         if (suppressWatcher) return
         val typed = s?.toString() ?: ""
 
-        val delta = typed.length - previousLength
+        val delta = typed.length - previousValidText.length
         if (delta > 1) {
-          resetOnViolation(editText, statusText, "Paste blocked — progress reset")
+          restorePrefix(editText, previousValidText, statusText, "Paste blocked")
           return
         }
 
         if (typed.isEmpty()) {
+          previousValidText = ""
           statusText.text = "0 / ${targetSentence.length} characters"
           statusText.setTextColor(0xFFC4C6D0.toInt())
           return
         }
 
         if (!targetSentence.startsWith(typed)) {
-          resetOnViolation(editText, statusText, "Typo detected — progress reset")
+          val expectedChar = targetSentence.getOrNull(previousValidText.length)
+          val hint = if (expectedChar == ' ') "space" else "'$expectedChar'"
+          restorePrefix(
+            editText,
+            previousValidText,
+            statusText,
+            "Wrong key — expected $hint"
+          )
           return
         }
 
+        previousValidText = typed
         statusText.text = "${typed.length} / ${targetSentence.length} characters"
         statusText.setTextColor(0xFFA8C7FA.toInt())
 
@@ -320,9 +432,15 @@ class OverlayManager(
     })
   }
 
-  private fun resetOnViolation(editText: EditText, statusText: TextView, reason: String) {
+  private fun restorePrefix(
+    editText: EditText,
+    validPrefix: String,
+    statusText: TextView,
+    reason: String
+  ) {
     suppressWatcher = true
-    editText.setText("")
+    editText.setText(validPrefix)
+    editText.setSelection(validPrefix.length)
     suppressWatcher = false
     statusText.text = reason
     statusText.setTextColor(0xFFF2B8B5.toInt())

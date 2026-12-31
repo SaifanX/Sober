@@ -14,6 +14,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
   FrictionMode,
+  getAppUsageMinutesToday,
   getInstalledApps,
   InstalledAppInfo,
   ShortPlatformKey,
@@ -30,6 +31,7 @@ import {
   GuardianStateSnapshot,
   removeBlockedUrl,
   rotateSentenceFromPool,
+  setAppDailyLimit,
   setSetting,
   toggleShortPlatform,
   upsertBlockedPackage,
@@ -50,17 +52,17 @@ const SHORT_FEED_TOGGLES: Array<{
   {
     key: 'ig_reels',
     label: 'Instagram Reels',
-    sub: 'Blocks Reels inside native Instagram while keeping DMs open',
+    sub: 'Bounces back from Reels inside native Instagram',
   },
   {
     key: 'ig_explore',
     label: 'Instagram Explore',
-    sub: 'Blocks Explore & search feed inside native Instagram',
+    sub: 'Blocks Explore & Search feed inside native Instagram',
   },
   {
     key: 'yt_shorts',
     label: 'YouTube Shorts',
-    sub: 'Blocks Shorts player inside native YouTube & browsers',
+    sub: 'Bounces back from Shorts inside YouTube & browsers',
   },
   {
     key: 'snap_spotlight',
@@ -74,14 +76,28 @@ const SHORT_FEED_TOGGLES: Array<{
   },
 ];
 
+const LIMIT_CYCLE = [0, 15, 30, 60];
+
+function nextLimitValue(current: number): number {
+  const idx = LIMIT_CYCLE.indexOf(current);
+  if (idx === -1) return 15;
+  return LIMIT_CYCLE[(idx + 1) % LIMIT_CYCLE.length];
+}
+
 const InstalledAppRow = memo(function InstalledAppRow({
   app,
   isBlocked,
+  limitMins,
+  usedMins,
   onToggle,
+  onCycleLimit,
 }: {
   app: InstalledAppInfo;
   isBlocked: boolean;
+  limitMins: number;
+  usedMins: number;
   onToggle: (app: InstalledAppInfo, next: boolean) => void;
+  onCycleLimit: (app: InstalledAppInfo, nextMins: number) => void;
 }) {
   return (
     <View style={styles.appRowCard}>
@@ -94,9 +110,30 @@ const InstalledAppRow = memo(function InstalledAppRow({
           numberOfLines={1}
           ellipsizeMode="middle"
         >
+          {usedMins > 0 ? `${usedMins}m today · ` : ''}
           {app.packageName}
         </Text>
       </View>
+
+      {!isBlocked ? (
+        <Pressable
+          onPress={() => onCycleLimit(app, nextLimitValue(limitMins))}
+          style={[
+            styles.limitChip,
+            limitMins > 0 && styles.limitChipActive,
+          ]}
+        >
+          <Text
+            style={[
+              styles.limitChipText,
+              limitMins > 0 && styles.limitChipTextActive,
+            ]}
+          >
+            {limitMins > 0 ? `${limitMins}m/d` : 'Limit'}
+          </Text>
+        </Pressable>
+      ) : null}
+
       <Switch
         value={isBlocked}
         onValueChange={(val) => onToggle(app, val)}
@@ -116,6 +153,7 @@ export function RulesScreen() {
     getGuardianSnapshot()
   );
   const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([]);
+  const [usageMinutes, setUsageMinutes] = useState<Record<string, number>>({});
   const [appFilter, setAppFilter] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [sentenceDraft, setSentenceDraft] = useState(
@@ -133,6 +171,7 @@ export function RulesScreen() {
     setSnapshot(next);
     setSentenceDraft(next.settings.unlockSentence);
     void getStoredApiKey().then((k) => setHasAiKey(Boolean(k)));
+    void getAppUsageMinutesToday().then(setUsageMinutes);
   }, []);
 
   useFocusEffect(
@@ -188,21 +227,23 @@ export function RulesScreen() {
       const aBlocked = blockedPackageMap.get(a.packageName) ? 1 : 0;
       const bBlocked = blockedPackageMap.get(b.packageName) ? 1 : 0;
       if (aBlocked !== bBlocked) return bBlocked - aBlocked;
-      const aSuggested = SUGGESTED_PACKAGES.some(
-        (s) => s.packageName === a.packageName
-      )
-        ? 1
-        : 0;
-      const bSuggested = SUGGESTED_PACKAGES.some(
-        (s) => s.packageName === b.packageName
-      )
-        ? 1
-        : 0;
-      if (aSuggested !== bSuggested) return bSuggested - aSuggested;
+      const aLimited = snapshot.settings.dailyLimits[a.packageName] ? 1 : 0;
+      const bLimited = snapshot.settings.dailyLimits[b.packageName] ? 1 : 0;
+      if (aLimited !== bLimited) return bLimited - aLimited;
+      const aUsed = usageMinutes[a.packageName] ?? 0;
+      const bUsed = usageMinutes[b.packageName] ?? 0;
+      if (aUsed !== bUsed) return bUsed - aUsed;
       return a.label.localeCompare(b.label);
     });
     return list;
-  }, [installedApps, snapshot.packages, blockedPackageMap, appFilter]);
+  }, [
+    installedApps,
+    snapshot.packages,
+    snapshot.settings.dailyLimits,
+    blockedPackageMap,
+    usageMinutes,
+    appFilter,
+  ]);
 
   const handleSelectMode = (mode: FrictionMode) => {
     setSetting('friction_mode', mode);
@@ -213,6 +254,15 @@ export function RulesScreen() {
   const handleTogglePackage = useCallback(
     (app: InstalledAppInfo, enabled: boolean) => {
       upsertBlockedPackage(app.packageName, app.label, enabled);
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      reload();
+    },
+    [reload]
+  );
+
+  const handleCycleLimit = useCallback(
+    (app: InstalledAppInfo, nextMins: number) => {
+      setAppDailyLimit(app.packageName, nextMins);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       reload();
     },
@@ -234,7 +284,7 @@ export function RulesScreen() {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       reload();
     } catch {
-      // Keep existing deterministic phrase intact
+      // Keep existing phrase intact
     } finally {
       setPoolLoading(false);
     }
@@ -284,107 +334,91 @@ export function RulesScreen() {
 
   const listHeader = (
     <View style={styles.headerContent}>
-      <Text style={styles.screenTitle}>Blocking Rules</Text>
+      <Text style={styles.screenTitle}>Blocklist & Limits</Text>
 
-      {/* M3 Segmented Lock Mode */}
+      {/* 3-Way M3 Segmented Lock Mode */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Lock Style</Text>
+        <Text style={styles.cardTitle}>Unlock Style</Text>
         <View style={styles.segmentedBar}>
-          <Pressable
-            onPress={() => handleSelectMode('friction')}
-            style={[
-              styles.segment,
-              snapshot.settings.frictionMode === 'friction' &&
-                styles.segmentSelected,
-            ]}
-          >
-            {snapshot.settings.frictionMode === 'friction' ? (
-              <MaterialIcons
-                name="check"
-                size={16}
-                color={M3_COLORS.onSecondaryContainer}
-              />
-            ) : null}
-            <Text
-              style={[
-                styles.segmentText,
-                snapshot.settings.frictionMode === 'friction' &&
-                  styles.segmentTextSelected,
-              ]}
-            >
-              Friction Gate
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => handleSelectMode('hard_lock')}
-            style={[
-              styles.segment,
-              snapshot.settings.frictionMode === 'hard_lock' &&
-                styles.segmentSelected,
-            ]}
-          >
-            {snapshot.settings.frictionMode === 'hard_lock' ? (
-              <MaterialIcons
-                name="check"
-                size={16}
-                color={M3_COLORS.onSecondaryContainer}
-              />
-            ) : null}
-            <Text
-              style={[
-                styles.segmentText,
-                snapshot.settings.frictionMode === 'hard_lock' &&
-                  styles.segmentTextSelected,
-              ]}
-            >
-              Hard Lock
-            </Text>
-          </Pressable>
+          {(
+            [
+              { key: 'hold_10s', label: '10s Hold' },
+              { key: 'friction', label: 'Type Phrase' },
+              { key: 'hard_lock', label: 'Hard Lock' },
+            ] as const
+          ).map((opt) => {
+            const active = snapshot.settings.frictionMode === opt.key;
+            return (
+              <Pressable
+                key={opt.key}
+                onPress={() => handleSelectMode(opt.key)}
+                style={[styles.segment, active && styles.segmentSelected]}
+              >
+                <Text
+                  style={[
+                    styles.segmentText,
+                    active && styles.segmentTextSelected,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
 
-        <Text style={styles.fieldLabel}>Unlock Phrase (Friction Gate)</Text>
-        <TextInput
-          value={sentenceDraft}
-          onChangeText={setSentenceDraft}
-          onEndEditing={() => {
-            if (sentenceDraft.trim().length > 0) {
-              setSetting('unlock_sentence', sentenceDraft.trim());
-              reload();
-            }
-          }}
-          multiline
-          placeholderTextColor={M3_COLORS.outline}
-          style={styles.sentenceInput}
-        />
-
-        {hasAiKey ? (
-          <View style={styles.row}>
-            <TactileButton
-              label={poolLoading ? 'Generating...' : 'Generate AI Pool (12)'}
-              variant="tonal"
-              icon="auto-awesome"
-              disabled={poolLoading}
-              onPress={() => void handleGeneratePool()}
-              style={styles.flexBtn}
+        {snapshot.settings.frictionMode === 'friction' ? (
+          <>
+            <Text style={styles.fieldLabel}>Unlock Phrase</Text>
+            <TextInput
+              value={sentenceDraft}
+              onChangeText={setSentenceDraft}
+              onEndEditing={() => {
+                if (sentenceDraft.trim().length > 0) {
+                  setSetting('unlock_sentence', sentenceDraft.trim());
+                  reload();
+                }
+              }}
+              multiline
+              placeholderTextColor={M3_COLORS.outline}
+              style={styles.sentenceInput}
             />
-            {snapshot.settings.aiSentencePool.length > 0 ? (
-              <TactileButton
-                label={`Rotate (${snapshot.settings.aiSentencePool.length})`}
-                variant="outlined"
-                onPress={handleRotatePool}
-              />
+            {hasAiKey ? (
+              <View style={styles.row}>
+                <TactileButton
+                  label={poolLoading ? 'Generating...' : 'AI Pool (12)'}
+                  variant="tonal"
+                  icon="auto-awesome"
+                  disabled={poolLoading}
+                  onPress={() => void handleGeneratePool()}
+                  style={styles.flexBtn}
+                />
+                {snapshot.settings.aiSentencePool.length > 0 ? (
+                  <TactileButton
+                    label={`Rotate (${snapshot.settings.aiSentencePool.length})`}
+                    variant="outlined"
+                    onPress={handleRotatePool}
+                  />
+                ) : null}
+              </View>
             ) : null}
-          </View>
-        ) : null}
+          </>
+        ) : (
+          <Text style={styles.cardSubtitle}>
+            {snapshot.settings.frictionMode === 'hold_10s'
+              ? 'Hold the unlock button for 10 seconds to borrow a 5-minute pass (locks again when your screen turns off).'
+              : 'Hard Lock blocks temporary passes—only Return to Home is shown.'}
+          </Text>
+        )}
       </View>
 
-      {/* In-App Short-Form Content Blocking (Zero full-app lockout needed) */}
+      {/* In-App Short-Form Content Blocking */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Block In-App Shorts & Reels</Text>
         <Text style={styles.cardSubtitle}>
-          Automatically press back when short-form feeds open inside native
-          apps—even if the main app isn't blocked.
+          Automatically bounce back from Reels or Shorts inside native apps
+          even when the full app isn't blocked.
         </Text>
         {SHORT_FEED_TOGGLES.map((item) => {
           const enabled = shortPlatformSet.has(item.key);
@@ -413,14 +447,14 @@ export function RulesScreen() {
         })}
       </View>
 
-      {/* Unmapped Browsers */}
+      {/* Alternate Browsers */}
       <View style={styles.card}>
         <View style={styles.switchRow}>
           <View style={styles.switchTextWrap}>
             <Text style={styles.cardTitle}>Block Alternate Browsers</Text>
             <Text style={styles.cardSubtitle}>
-              Pauses non-Chrome browsers discovered on your device during active
-              focus sessions.
+              Pauses non-Chrome browsers during Focus Sessions and active
+              Schedules.
             </Text>
           </View>
           <Switch
@@ -448,10 +482,6 @@ export function RulesScreen() {
       {hasAiKey ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>AI Rule Assistant</Text>
-          <Text style={styles.cardSubtitle}>
-            Describe what you want blocked and review matched apps before
-            applying.
-          </Text>
           <TextInput
             value={nlPrompt}
             onChangeText={setNlPrompt}
@@ -492,14 +522,14 @@ export function RulesScreen() {
 
       {/* Blocked URLs */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Blocked URLs & Paths</Text>
+        <Text style={styles.cardTitle}>Blocked Websites & Paths</Text>
         <View style={styles.addRow}>
           <TextInput
             value={urlInput}
             onChangeText={setUrlInput}
             autoCapitalize="none"
             autoCorrect={false}
-            placeholder="e.g. m.youtube.com/shorts"
+            placeholder="e.g. x.com or m.youtube.com/shorts"
             placeholderTextColor={M3_COLORS.outline}
             style={[styles.input, styles.flexInput]}
             onSubmitEditing={handleAddUrl}
@@ -558,13 +588,17 @@ export function RulesScreen() {
 
       {/* Installed Apps Header */}
       <View style={styles.appsSectionHeader}>
-        <Text style={styles.cardTitle}>Installed Apps</Text>
+        <Text style={styles.cardTitle}>Apps & Daily Limits</Text>
+        <Text style={styles.cardSubtitle}>
+          Toggle the switch to always block, or tap Limit to set a 15m / 30m /
+          60m daily budget.
+        </Text>
         <TextInput
           value={appFilter}
           onChangeText={setAppFilter}
           autoCapitalize="none"
           autoCorrect={false}
-          placeholder="Search apps or package names..."
+          placeholder="Search installed apps..."
           placeholderTextColor={M3_COLORS.outline}
           style={styles.input}
         />
@@ -582,7 +616,10 @@ export function RulesScreen() {
           <InstalledAppRow
             app={item}
             isBlocked={Boolean(blockedPackageMap.get(item.packageName))}
+            limitMins={snapshot.settings.dailyLimits[item.packageName] ?? 0}
+            usedMins={usageMinutes[item.packageName] ?? 0}
             onToggle={handleTogglePackage}
+            onCycleLimit={handleCycleLimit}
           />
         )}
         contentContainerStyle={styles.listContainer}
@@ -607,7 +644,7 @@ const styles = StyleSheet.create({
   },
   headerContent: {
     gap: 14,
-    marginBottom: 8,
+    marginBottom: 4,
   },
   screenTitle: {
     color: M3_COLORS.onSurface,
@@ -627,7 +664,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingTop: 18,
     paddingBottom: 12,
-    gap: 12,
+    gap: 10,
   },
   appRowCard: {
     backgroundColor: M3_COLORS.surfaceContainer,
@@ -637,8 +674,8 @@ const styles = StyleSheet.create({
     borderTopColor: M3_COLORS.outlineVariant,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    minHeight: 56,
+    gap: 8,
+    minHeight: 58,
   },
   cardTitle: {
     color: M3_COLORS.onSurface,
@@ -660,10 +697,9 @@ const styles = StyleSheet.create({
   segment: {
     flex: 1,
     minHeight: 44,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    paddingHorizontal: 6,
     backgroundColor: M3_COLORS.surface,
   },
   segmentSelected: {
@@ -671,7 +707,7 @@ const styles = StyleSheet.create({
   },
   segmentText: {
     color: M3_COLORS.onSurfaceVariant,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
   segmentTextSelected: {
@@ -683,7 +719,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   sentenceInput: {
-    minHeight: 74,
+    minHeight: 70,
     backgroundColor: M3_COLORS.surface,
     borderRadius: M3_SHAPE.medium,
     padding: 12,
@@ -751,6 +787,29 @@ const styles = StyleSheet.create({
   pkgText: {
     color: M3_COLORS.onSurfaceVariant,
     fontSize: 12,
+  },
+  limitChip: {
+    minHeight: 34,
+    paddingHorizontal: 10,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.surface,
+    borderWidth: 1,
+    borderColor: M3_COLORS.outlineVariant,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  limitChipActive: {
+    backgroundColor: M3_COLORS.tertiaryContainer,
+    borderColor: M3_COLORS.tertiary,
+  },
+  limitChipText: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  limitChipTextActive: {
+    color: M3_COLORS.onTertiaryContainer,
   },
   deleteBtn: {
     width: 44,

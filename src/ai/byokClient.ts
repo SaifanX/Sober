@@ -3,7 +3,6 @@ import {
   AiProvider,
   getGuardianSnapshot,
   setSetting,
-  SelectorOverrides,
 } from '../db/database';
 import {
   InstalledAppInfo,
@@ -109,7 +108,6 @@ async function callModelDirect(opts: {
     return text;
   }
 
-  // OpenAI or any OpenAI-compatible server (JarvisLabs, OpenRouter, Groq, vLLM, Ollama, etc.)
   const endpoint = `${base}/chat/completions`;
 
   const doOpenAiFetch = async (withResponseFormat: boolean) => {
@@ -135,8 +133,11 @@ async function callModelDirect(opts: {
 
   let response = await doOpenAiFetch(opts.expectJson);
 
-  // Many custom OpenAI-compatible servers (vLLM / llama.cpp / JarvisLabs hosted models) reject response_format
-  if (!response.ok && opts.expectJson && (response.status === 400 || response.status === 422)) {
+  if (
+    !response.ok &&
+    opts.expectJson &&
+    (response.status === 400 || response.status === 422)
+  ) {
     response = await doOpenAiFetch(false);
   }
 
@@ -193,7 +194,9 @@ export async function fetchAvailableModels(
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
-      throw new Error(`Failed to list Gemini models (${res.status}): ${txt.slice(0, 120)}`);
+      throw new Error(
+        `Failed to list Gemini models (${res.status}): ${txt.slice(0, 120)}`
+      );
     }
     const json = (await res.json()) as {
       models?: Array<{
@@ -289,12 +292,11 @@ export async function generateDynamicFrictionPool(
           : 'evening';
 
   const systemPrompt =
-    'You write anti-impulse typing gate sentences for Sober. Return strict JSON only: {"sentences": string[]}.';
+    'You write short grounding sentences for Sober, an Android focus blocker. Return strict JSON only: {"sentences": string[]}.';
   const userPrompt = [
-    `Generate 12 distinct plain-ASCII sentences (no quotes, no emojis, no newlines, 20 to 26 words each).`,
+    `Generate 12 distinct plain-ASCII sentences (no quotes, no emojis, no newlines, 10 to 14 words each).`,
     `Context: session="${focusLabel}", time="${timeOfDay}".`,
-    `Each sentence must calmly confront the urge to open a blocked app right now and affirm staying focused on "${focusLabel}".`,
-    `Vary sentence openings and phrasing so muscle memory cannot memorize one pattern.`,
+    `Each sentence should state choosing "${focusLabel}" over autopilot scrolling right now.`,
   ].join('\n');
 
   const raw = await callByokModel(systemPrompt, userPrompt, true);
@@ -302,10 +304,12 @@ export async function generateDynamicFrictionPool(
   const valid = Array.isArray(parsed.sentences)
     ? parsed.sentences
         .filter((s): s is string => typeof s === 'string')
-        .map((s) => s.replace(/[^a-zA-Z0-9 ,.']/g, '').replace(/\s+/g, ' ').trim())
+        .map((s) =>
+          s.replace(/[^a-zA-Z0-9 ,.']/g, '').replace(/\s+/g, ' ').trim()
+        )
         .filter((s) => {
           const words = s.split(' ').filter(Boolean);
-          return words.length >= 16 && words.length <= 32;
+          return words.length >= 8 && words.length <= 18;
         })
     : [];
 
@@ -316,22 +320,6 @@ export async function generateDynamicFrictionPool(
   setSetting('ai_sentence_pool', JSON.stringify(valid));
   setSetting('unlock_sentence', valid[0]);
   return valid;
-}
-
-export async function checkPurposeAlignment(
-  statedPurpose: string,
-  observedTitleOrQuery: string
-): Promise<{ aligned: boolean; reason: string }> {
-  const systemPrompt =
-    'You are a strict focus-intent classifier. Return strict JSON only: {"aligned": boolean, "reason": string}. Mark aligned=false if the observed search/video clearly drifts away from the stated purpose.';
-  const userPrompt = `Stated purpose: "${statedPurpose}"\nObserved navigation/title: "${observedTitleOrQuery}"`;
-
-  const raw = await callByokModel(systemPrompt, userPrompt, true);
-  const parsed = extractJsonObject<{ aligned?: boolean; reason?: string }>(raw);
-  return {
-    aligned: parsed.aligned !== false,
-    reason: typeof parsed.reason === 'string' ? parsed.reason : 'Intent check complete.',
-  };
 }
 
 export async function buildRulesFromNaturalLanguage(
@@ -385,53 +373,6 @@ export async function buildRulesFromNaturalLanguage(
     urlPatternsToBlock,
     rationale: parsed.rationale?.trim() || 'Matched rules from your installed apps.',
   };
-}
-
-export async function repairSanitizerSelectors(
-  site: 'instagram' | 'youtube',
-  anonymizedDomSkeleton: string
-): Promise<string> {
-  const targetGoal =
-    site === 'instagram'
-      ? 'Hide the home post feed, Reels tab/links, Explore tab/links, and suggested posts while keeping Direct Messages (/direct/inbox/) and top Stories tray visible.'
-      : 'Hide Home recommendation feed grid, Shorts shelves/tabs/links, and related/up-next videos below the player while keeping Search bar, search results, and active video player visible.';
-
-  const systemPrompt =
-    'You repair CSS selectors for a distraction-free WebView. Return strict JSON only: {"selectors": string[]}. Each entry must be a valid CSS selector string only.';
-  const userPrompt = `Target site: ${site}\nGoal: ${targetGoal}\n\nAnonymized DOM skeleton:\n${anonymizedDomSkeleton.slice(
-    0,
-    6000
-  )}`;
-
-  const raw = await callByokModel(systemPrompt, userPrompt, true);
-  const parsed = extractJsonObject<{ selectors?: unknown }>(raw);
-  const safeSelectors = Array.isArray(parsed.selectors)
-    ? parsed.selectors
-        .filter((s): s is string => typeof s === 'string')
-        .map((s) => s.trim())
-        .filter(
-          (s) =>
-            s.length > 0 &&
-            s.length < 180 &&
-            !/[<>`{};]|javascript:|expression\(/i.test(s)
-        )
-        .slice(0, 25)
-    : [];
-
-  if (safeSelectors.length === 0) {
-    throw new Error('No safe CSS selectors returned.');
-  }
-
-  const cssBlock = `${safeSelectors.join(',\n')} {\n  display: none !important;\n}`;
-  const { settings } = getGuardianSnapshot();
-  const nextOverrides: SelectorOverrides = {
-    ...settings.aiSelectorOverrides,
-    ...(site === 'instagram'
-      ? { instagramHideCss: cssBlock }
-      : { youtubeHideCss: cssBlock }),
-  };
-  setSetting('ai_selector_overrides', JSON.stringify(nextOverrides));
-  return cssBlock;
 }
 
 export async function generateDailyPatternMirror(

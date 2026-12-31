@@ -37,6 +37,8 @@ class GuardianBlockerModule : Module() {
       blockedPackages: List<String>,
       blockedUrls: List<String>,
       blockedShortPlatforms: List<String>,
+      dailyLimitsJson: String,
+      schedulesJson: String,
       blockUnmappedBrowsers: Boolean,
       strictMode: Boolean,
       frictionMode: String,
@@ -47,6 +49,8 @@ class GuardianBlockerModule : Module() {
         packages = blockedPackages,
         urls = blockedUrls,
         shortPlatforms = blockedShortPlatforms,
+        limitsJson = dailyLimitsJson,
+        schedulesJson = schedulesJson,
         blockUnmapped = blockUnmappedBrowsers,
         strict = strictMode,
         mode = frictionMode,
@@ -100,6 +104,10 @@ class GuardianBlockerModule : Module() {
       apps
     }
 
+    AsyncFunction("getAppUsageMinutesToday") {
+      UsageStatsHelper.getTodayForegroundMinutesMap(context, force = true)
+    }
+
     Function("getPermissionStatuses") {
       mapOf(
         "accessibility" to isAccessibilityEnabled(),
@@ -132,6 +140,10 @@ class GuardianBlockerModule : Module() {
     Function("getFocusEndEpochMs") {
       GuardianStateStore.init(context)
       GuardianStateStore.focusEndEpochMs.toDouble()
+    }
+
+    Function("getLastServiceHeartbeatMs") {
+      GuardianStateStore.lastServiceHeartbeatMs.toDouble()
     }
   }
 

@@ -5,15 +5,27 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+data class FocusScheduleRule(
+  val id: String,
+  val label: String,
+  val startMinutes: Int,
+  val endMinutes: Int,
+  val daysMask: Int,
+  val enabled: Boolean
+)
 
 object GuardianStateStore {
   private const val PREFS_NAME = "sober_guardian_state"
   private const val KEY_BLOCKED_PACKAGES = "blocked_packages"
   private const val KEY_BLOCKED_URLS = "blocked_urls"
   private const val KEY_BLOCKED_SHORTS = "blocked_short_platforms"
+  private const val KEY_DAILY_LIMITS = "daily_limits_map"
+  private const val KEY_SCHEDULES = "focus_schedules"
   private const val KEY_BLOCK_UNMAPPED_BROWSERS = "block_unmapped_browsers"
   private const val KEY_STRICT_MODE = "strict_mode"
   private const val KEY_FRICTION_MODE = "friction_mode"
@@ -26,12 +38,14 @@ object GuardianStateStore {
   private const val KEY_BORROWED_DATE = "borrowed_date"
 
   const val MODE_FRICTION = "friction"
+  const val MODE_HOLD_10S = "hold_10s"
   const val MODE_HARD_LOCK = "hard_lock"
   const val DEFAULT_UNLOCK_SENTENCE =
-    "I choose long term clarity over short term distraction and commit to finishing what I started"
+    "I am choosing my real priorities over autopilot scrolling right now"
 
   private const val GRACE_DURATION_MS = 5L * 60L * 1000L
   private const val POST_HOME_GRACE_MS = 1_200L
+  private const val OVERLAY_DISMISS_GUARD_MS = 900L
   private const val INTERCEPT_DEDUP_WINDOW_MS = 2_000L
   private const val MAX_DAILY_LOG_EVENTS = 120
 
@@ -53,6 +67,14 @@ object GuardianStateStore {
     private set
 
   @Volatile
+  var dailyLimitsMinutes: Map<String, Int> = emptyMap()
+    private set
+
+  @Volatile
+  var schedules: List<FocusScheduleRule> = emptyList()
+    private set
+
+  @Volatile
   var blockUnmappedBrowsers: Boolean = false
     private set
 
@@ -61,7 +83,7 @@ object GuardianStateStore {
     private set
 
   @Volatile
-  var frictionMode: String = MODE_FRICTION
+  var frictionMode: String = MODE_HOLD_10S
     private set
 
   @Volatile
@@ -76,6 +98,9 @@ object GuardianStateStore {
   private var postHomeGraceUntilMs: Long = 0L
 
   @Volatile
+  private var overlayDismissGuardUntilMs: Long = 0L
+
+  @Volatile
   private var lastInterceptTarget: String? = null
 
   @Volatile
@@ -83,6 +108,9 @@ object GuardianStateStore {
 
   @Volatile
   var installedAppsCacheDirty: Boolean = true
+
+  @Volatile
+  var lastServiceHeartbeatMs: Long = 0L
 
   private val graceUntilByTarget = ConcurrentHashMap<String, Long>()
   private val counterLock = Any()
@@ -96,9 +124,11 @@ object GuardianStateStore {
     blockedPackages = (sp.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet()).toHashSet()
     blockedUrls = parseStringList(sp.getString(KEY_BLOCKED_URLS, "[]"))
     blockedShortPlatforms = (sp.getStringSet(KEY_BLOCKED_SHORTS, emptySet()) ?: emptySet()).toHashSet()
+    dailyLimitsMinutes = parseLimitsMap(sp.getString(KEY_DAILY_LIMITS, "{}"))
+    schedules = parseSchedules(sp.getString(KEY_SCHEDULES, "[]"))
     blockUnmappedBrowsers = sp.getBoolean(KEY_BLOCK_UNMAPPED_BROWSERS, false)
     strictMode = sp.getBoolean(KEY_STRICT_MODE, false)
-    frictionMode = sp.getString(KEY_FRICTION_MODE, MODE_FRICTION) ?: MODE_FRICTION
+    frictionMode = sp.getString(KEY_FRICTION_MODE, MODE_HOLD_10S) ?: MODE_HOLD_10S
     unlockSentence = sp.getString(KEY_UNLOCK_SENTENCE, DEFAULT_UNLOCK_SENTENCE)
       ?.takeIf { it.isNotBlank() } ?: DEFAULT_UNLOCK_SENTENCE
     focusEndEpochMs = sp.getLong(KEY_FOCUS_END_EPOCH_MS, 0L)
@@ -112,6 +142,8 @@ object GuardianStateStore {
     packages: List<String>,
     urls: List<String>,
     shortPlatforms: List<String>,
+    limitsJson: String,
+    schedulesJson: String,
     blockUnmapped: Boolean,
     strict: Boolean,
     mode: String,
@@ -122,12 +154,20 @@ object GuardianStateStore {
     val pkgSet = packages.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
     val urlList = urls.map { normalizeUrlRule(it) }.filter { it.isNotEmpty() }.distinct()
     val shortsSet = shortPlatforms.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
-    val sanitizedMode = if (mode == MODE_HARD_LOCK) MODE_HARD_LOCK else MODE_FRICTION
+    val parsedLimits = parseLimitsMap(limitsJson)
+    val parsedSchedules = parseSchedules(schedulesJson)
+    val sanitizedMode = when (mode) {
+      MODE_HARD_LOCK -> MODE_HARD_LOCK
+      MODE_FRICTION -> MODE_FRICTION
+      else -> MODE_HOLD_10S
+    }
     val sanitizedSentence = sentence.trim().ifEmpty { DEFAULT_UNLOCK_SENTENCE }
 
     blockedPackages = pkgSet
     blockedUrls = urlList
     blockedShortPlatforms = shortsSet
+    dailyLimitsMinutes = parsedLimits
+    schedules = parsedSchedules
     blockUnmappedBrowsers = blockUnmapped
     strictMode = strict
     frictionMode = sanitizedMode
@@ -138,6 +178,8 @@ object GuardianStateStore {
       putStringSet(KEY_BLOCKED_PACKAGES, pkgSet)
       putString(KEY_BLOCKED_URLS, JSONArray(urlList).toString())
       putStringSet(KEY_BLOCKED_SHORTS, shortsSet)
+      putString(KEY_DAILY_LIMITS, limitsJson)
+      putString(KEY_SCHEDULES, schedulesJson)
       putBoolean(KEY_BLOCK_UNMAPPED_BROWSERS, blockUnmapped)
       putBoolean(KEY_STRICT_MODE, strict)
       putString(KEY_FRICTION_MODE, sanitizedMode)
@@ -151,6 +193,42 @@ object GuardianStateStore {
     return focusEndEpochMs > nowMs
   }
 
+  fun activeScheduleLabel(nowMs: Long = System.currentTimeMillis()): String? {
+    val activeList = schedules
+    if (activeList.isEmpty()) return null
+
+    val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+    val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+    val todayBit = 1 shl (cal.get(Calendar.DAY_OF_WEEK) - 1)
+    val yesterdayIndex = (cal.get(Calendar.DAY_OF_WEEK) - 2 + 7) % 7
+    val yesterdayBit = 1 shl yesterdayIndex
+
+    for (rule in activeList) {
+      if (!rule.enabled) continue
+      if (rule.startMinutes < rule.endMinutes) {
+        if ((rule.daysMask and todayBit) != 0 &&
+          minuteOfDay >= rule.startMinutes &&
+          minuteOfDay < rule.endMinutes
+        ) {
+          return rule.label
+        }
+      } else if (rule.startMinutes > rule.endMinutes) {
+        // Overnight schedule (e.g. 23:00 -> 07:00)
+        if ((rule.daysMask and todayBit) != 0 && minuteOfDay >= rule.startMinutes) {
+          return rule.label
+        }
+        if ((rule.daysMask and yesterdayBit) != 0 && minuteOfDay < rule.endMinutes) {
+          return rule.label
+        }
+      }
+    }
+    return null
+  }
+
+  fun isFocusOrScheduleActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+    return isFocusSessionActive(nowMs) || activeScheduleLabel(nowMs) != null
+  }
+
   fun getRemainingFocusMs(nowMs: Long = System.currentTimeMillis()): Long {
     val rem = focusEndEpochMs - nowMs
     return if (rem > 0L) rem else 0L
@@ -161,7 +239,7 @@ object GuardianStateStore {
     val now = System.currentTimeMillis()
     val active = isFocusSessionActive(now)
     val nextEnd = if (active) {
-      if (strictMode) return true // Cannot cancel early in Strict Mode
+      if (strictMode) return true
       0L
     } else {
       val debtMs = getBorrowedMinutesToday(context).toLong() * 60_000L
@@ -178,6 +256,14 @@ object GuardianStateStore {
 
   fun isInPostHomeGrace(nowMs: Long = System.currentTimeMillis()): Boolean {
     return nowMs < postHomeGraceUntilMs
+  }
+
+  fun setOverlayDismissGuard() {
+    overlayDismissGuardUntilMs = System.currentTimeMillis() + OVERLAY_DISMISS_GUARD_MS
+  }
+
+  fun isInOverlayDismissGuard(nowMs: Long = System.currentTimeMillis()): Boolean {
+    return nowMs < overlayDismissGuardUntilMs
   }
 
   fun grantFiveMinuteGrace(context: Context, targetKey: String) {
@@ -328,6 +414,49 @@ object GuardianStateStore {
       List(arr.length()) { idx -> arr.optString(idx, "") }
         .map { normalizeUrlRule(it) }
         .filter { it.isNotEmpty() }
+    } catch (_: Exception) {
+      emptyList()
+    }
+  }
+
+  private fun parseLimitsMap(json: String?): Map<String, Int> {
+    if (json.isNullOrBlank()) return emptyMap()
+    return try {
+      val obj = JSONObject(json)
+      val out = HashMap<String, Int>()
+      val keys = obj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next()
+        val mins = obj.optInt(k, 0)
+        if (k.isNotBlank() && mins > 0) {
+          out[k] = mins
+        }
+      }
+      out
+    } catch (_: Exception) {
+      emptyMap()
+    }
+  }
+
+  private fun parseSchedules(json: String?): List<FocusScheduleRule> {
+    if (json.isNullOrBlank()) return emptyList()
+    return try {
+      val arr = JSONArray(json)
+      val out = ArrayList<FocusScheduleRule>(arr.length())
+      for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        out.add(
+          FocusScheduleRule(
+            id = item.optString("id", "sch_$i"),
+            label = item.optString("label", "Focus Window"),
+            startMinutes = item.optInt("startMinutes", 0),
+            endMinutes = item.optInt("endMinutes", 0),
+            daysMask = item.optInt("daysMask", 127),
+            enabled = item.optBoolean("enabled", false)
+          )
+        )
+      }
+      out
     } catch (_: Exception) {
       emptyList()
     }

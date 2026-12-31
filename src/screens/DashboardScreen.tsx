@@ -18,6 +18,7 @@ import {
   getBorrowedMinutesToday,
   getInterceptCountToday,
   getInterceptEventsToday,
+  getLastServiceHeartbeatMs,
   getPermissionStatuses,
   PermissionStatuses,
 } from '../../modules/guardian-blocker';
@@ -33,6 +34,7 @@ import {
   GuardianStateSnapshot,
   pullQuickTileFocusState,
   setSetting,
+  upsertBlockedPackage,
 } from '../db/database';
 import { M3_COLORS, M3_SHAPE } from '../theme/tokens';
 
@@ -95,6 +97,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   const [borrowedMinutes, setBorrowedMinutes] = useState<number>(() =>
     getBorrowedMinutesToday()
   );
+  const [serviceLive, setServiceLive] = useState<boolean>(false);
   const [hasAiKey, setHasAiKey] = useState(false);
   const [aiModalVisible, setAiModalVisible] = useState(false);
   const [mirrorLoading, setMirrorLoading] = useState(false);
@@ -106,11 +109,14 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   const reloadState = useCallback(() => {
     pullQuickTileFocusState();
     const next = getGuardianSnapshot();
+    const perms = getPermissionStatuses();
+    const hb = getLastServiceHeartbeatMs();
     setSnapshot(next);
     setFocusLabelInput(next.settings.focusLabel);
     setInterceptsToday(getInterceptCountToday());
     setBorrowedMinutes(getBorrowedMinutesToday());
-    setPermissions(getPermissionStatuses());
+    setPermissions(perms);
+    setServiceLive(perms.accessibility && perms.overlay && hb > 0);
     void getStoredApiKey().then((k) => setHasAiKey(Boolean(k)));
   }, []);
 
@@ -188,8 +194,15 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   const corePermissionsMissing =
     !permissions.accessibility || !permissions.overlay;
   const activePackageCount = snapshot.packages.filter((p) => p.enabled).length;
-  const activeUrlCount = snapshot.urls.filter((u) => u.enabled).length;
+  const limitedAppCount = Object.keys(snapshot.settings.dailyLimits).length;
   const activeShortsCount = snapshot.settings.blockedShortPlatforms.length;
+
+  const modeLabel =
+    snapshot.settings.frictionMode === 'hard_lock'
+      ? 'Hard Lock'
+      : snapshot.settings.frictionMode === 'friction'
+        ? 'Type Phrase'
+        : '10s Hold';
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -203,8 +216,8 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           <View style={styles.brandGroup}>
             <Text style={styles.appTitle}>Sober</Text>
             <Text style={styles.appSubtitle}>
-              {activePackageCount} apps · {activeShortsCount} feeds ·{' '}
-              {activeUrlCount} URLs
+              {activePackageCount} blocked · {limitedAppCount} timed ·{' '}
+              {activeShortsCount} feeds
             </Text>
           </View>
 
@@ -255,7 +268,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           </View>
         </View>
 
-        {/* Non-blocking Permissions Prompt */}
+        {/* Permissions Health Banner */}
         {corePermissionsMissing ? (
           <Pressable
             onPress={onOpenPermissions}
@@ -270,7 +283,8 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
             <View style={styles.setupTextWrap}>
               <Text style={styles.setupTitle}>Finish shield permissions</Text>
               <Text style={styles.setupBody}>
-                Enable Accessibility & Overlay so Sober can block apps in 0ms.
+                Enable Accessibility & Overlay so Sober can intercept blocked
+                apps immediately.
               </Text>
             </View>
             <MaterialIcons
@@ -283,7 +297,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
 
         {/* Borrowed Time Debt Banner */}
         {borrowedMinutes > 0 ? (
-          <View style={styles.debtBanner}>
+          <View style={styles.setupBanner}>
             <MaterialIcons
               name="schedule"
               size={20}
@@ -294,7 +308,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
                 {borrowedMinutes}m Focus Debt
               </Text>
               <Text style={styles.setupBody}>
-                Added automatically onto your next Focus Session. Locks clear
+                Added onto your next Focus Session. Temporary passes lock again
                 when your screen turns off.
               </Text>
             </View>
@@ -309,7 +323,9 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
                 styles.statusPill,
                 isFocusActive
                   ? styles.statusPillActive
-                  : styles.statusPillReady,
+                  : serviceLive
+                    ? styles.statusPillLive
+                    : styles.statusPillReady,
               ]}
             >
               <MaterialIcons
@@ -318,24 +334,28 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
                 color={
                   isFocusActive
                     ? M3_COLORS.onPrimaryContainer
-                    : M3_COLORS.onSecondaryContainer
+                    : serviceLive
+                      ? M3_COLORS.onSuccessContainer
+                      : M3_COLORS.onSecondaryContainer
                 }
               />
               <Text
                 style={[
                   styles.statusPillText,
                   isFocusActive && { color: M3_COLORS.onPrimaryContainer },
+                  !isFocusActive &&
+                    serviceLive && { color: M3_COLORS.onSuccessContainer },
                 ]}
               >
-                {isFocusActive ? 'Focus Session Active' : 'Shield Armed'}
+                {isFocusActive
+                  ? 'Focus Session Active'
+                  : serviceLive
+                    ? 'Shield Live'
+                    : 'Shield Ready'}
               </Text>
             </View>
 
-            <Text style={styles.modeLabel}>
-              {snapshot.settings.frictionMode === 'hard_lock'
-                ? 'Hard Lock'
-                : 'Friction Gate'}
-            </Text>
+            <Text style={styles.modeLabel}>{modeLabel}</Text>
           </View>
 
           <FocusCountdownText
@@ -347,7 +367,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
               ? `${snapshot.settings.focusLabel} · Play Store & extra browsers locked`
               : borrowedMinutes > 0
                 ? `Next session includes +${borrowedMinutes}m borrowed time payback.`
-                : 'Quick toggle anytime from your Android Quick Settings tile.'}
+                : 'Blocked apps & Reels/Shorts are intercepted automatically.'}
           </Text>
 
           <TextInput
@@ -362,29 +382,22 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           />
 
           <View style={styles.presetRow}>
-            <TactileButton
-              label={borrowedMinutes > 0 ? `${25 + borrowedMinutes}m` : '25 min'}
-              variant="filled"
-              onPress={() => startFocusSession(25)}
-              haptic="none"
-              style={styles.presetBtn}
-            />
-            <TactileButton
-              label={borrowedMinutes > 0 ? `${60 + borrowedMinutes}m` : '1 hr'}
-              variant="filled"
-              onPress={() => startFocusSession(60)}
-              haptic="none"
-              style={styles.presetBtn}
-            />
-            <TactileButton
-              label={
-                borrowedMinutes > 0 ? `${180 + borrowedMinutes}m` : '3 hr'
-              }
-              variant="filled"
-              onPress={() => startFocusSession(180)}
-              haptic="none"
-              style={styles.presetBtn}
-            />
+            {[15, 25, 45, 60].map((mins) => (
+              <TactileButton
+                key={mins}
+                label={
+                  borrowedMinutes > 0
+                    ? `${mins + borrowedMinutes}m`
+                    : mins === 60
+                      ? '1 hr'
+                      : `${mins}m`
+                }
+                variant="filled"
+                onPress={() => startFocusSession(mins)}
+                haptic="none"
+                style={styles.presetBtn}
+              />
+            ))}
           </View>
 
           {isFocusActive ? (
@@ -403,14 +416,62 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           ) : null}
         </View>
 
-        {/* Smart Strict Mode Switch Row */}
+        {/* Quick-Block App Chips right on Home */}
+        <View style={styles.card}>
+          <View style={styles.rowHeader}>
+            <Text style={styles.cardTitle}>Quick Block</Text>
+            <Pressable onPress={() => navigation.navigate('Rules')}>
+              <Text style={styles.linkText}>All apps</Text>
+            </Pressable>
+          </View>
+          <View style={styles.chipWrap}>
+            {snapshot.packages.slice(0, 8).map((pkg) => (
+              <Pressable
+                key={pkg.packageName}
+                onPress={() => {
+                  upsertBlockedPackage(
+                    pkg.packageName,
+                    pkg.label,
+                    !pkg.enabled
+                  );
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  reloadState();
+                }}
+                style={[
+                  styles.appChip,
+                  pkg.enabled && styles.appChipBlocked,
+                ]}
+              >
+                <MaterialIcons
+                  name={pkg.enabled ? 'block' : 'check-circle-outline'}
+                  size={15}
+                  color={
+                    pkg.enabled
+                      ? M3_COLORS.onPrimaryContainer
+                      : M3_COLORS.onSurfaceVariant
+                  }
+                />
+                <Text
+                  style={[
+                    styles.appChipText,
+                    pkg.enabled && styles.appChipTextBlocked,
+                  ]}
+                >
+                  {pkg.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
+        {/* Smart Strict Mode */}
         <View style={styles.card}>
           <View style={styles.switchRow}>
             <View style={styles.switchTextWrap}>
               <Text style={styles.cardTitle}>Strict Mode</Text>
               <Text style={styles.cardSubtitle}>
-                Blocks tampering with Sober inside Settings while keeping Wi-Fi
-                and Bluetooth accessible.
+                Protects Sober inside Android Settings while keeping Wi-Fi and
+                Bluetooth usable.
               </Text>
             </View>
             <Switch
@@ -468,42 +529,6 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
               ) : null}
             </View>
           ) : null}
-        </View>
-
-        {/* Sanitized Clients */}
-        <Text style={styles.sectionLabel}>Sanitized Clients</Text>
-        <View style={styles.clientsRow}>
-          <Pressable
-            onPress={() => navigation.navigate('CleanIG')}
-            style={styles.clientCard}
-            accessibilityRole="button"
-          >
-            <View style={styles.clientIconWrap}>
-              <MaterialIcons
-                name="chat-bubble-outline"
-                size={22}
-                color={M3_COLORS.onSecondaryContainer}
-              />
-            </View>
-            <Text style={styles.clientTitle}>Clean IG</Text>
-            <Text style={styles.clientSub}>DMs & Stories only</Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => navigation.navigate('CleanYT')}
-            style={styles.clientCard}
-            accessibilityRole="button"
-          >
-            <View style={styles.clientIconWrap}>
-              <MaterialIcons
-                name="play-circle-outline"
-                size={22}
-                color={M3_COLORS.onSecondaryContainer}
-              />
-            </View>
-            <Text style={styles.clientTitle}>Clean YT</Text>
-            <Text style={styles.clientSub}>Search & Player only</Text>
-          </Pressable>
         </View>
       </ScrollView>
 
@@ -591,14 +616,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
-  debtBanner: {
-    backgroundColor: M3_COLORS.tertiaryContainer,
-    borderRadius: M3_SHAPE.large,
-    padding: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
   setupTextWrap: {
     flex: 1,
   },
@@ -637,6 +654,9 @@ const styles = StyleSheet.create({
   },
   statusPillReady: {
     backgroundColor: M3_COLORS.secondaryContainer,
+  },
+  statusPillLive: {
+    backgroundColor: M3_COLORS.successContainer,
   },
   statusPillActive: {
     backgroundColor: M3_COLORS.primaryContainer,
@@ -677,13 +697,49 @@ const styles = StyleSheet.create({
   },
   presetBtn: {
     flex: 1,
-    paddingHorizontal: 10,
+    paddingHorizontal: 6,
   },
   card: {
     backgroundColor: M3_COLORS.surfaceContainer,
     borderRadius: M3_SHAPE.large,
     padding: 18,
     gap: 12,
+  },
+  rowHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  linkText: {
+    color: M3_COLORS.primary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  chipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  appChip: {
+    minHeight: 38,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.surface,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  appChipBlocked: {
+    backgroundColor: M3_COLORS.primaryContainer,
+  },
+  appChipText: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  appChipTextBlocked: {
+    color: M3_COLORS.onPrimaryContainer,
   },
   switchRow: {
     flexDirection: 'row',
@@ -756,41 +812,6 @@ const styles = StyleSheet.create({
   },
   errorText: {
     color: M3_COLORS.error,
-    fontSize: 12,
-  },
-  sectionLabel: {
-    color: M3_COLORS.onSurfaceVariant,
-    fontSize: 13,
-    fontWeight: '600',
-    marginTop: 4,
-    marginLeft: 4,
-  },
-  clientsRow: {
-    flexDirection: 'row',
-    gap: 12,
-  },
-  clientCard: {
-    flex: 1,
-    backgroundColor: M3_COLORS.surfaceContainer,
-    borderRadius: M3_SHAPE.large,
-    padding: 16,
-    gap: 8,
-  },
-  clientIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: M3_SHAPE.full,
-    backgroundColor: M3_COLORS.secondaryContainer,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  clientTitle: {
-    color: M3_COLORS.onSurface,
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  clientSub: {
-    color: M3_COLORS.onSurfaceVariant,
     fontSize: 12,
   },
 });

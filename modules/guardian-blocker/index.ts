@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
-export type FrictionMode = 'friction' | 'hard_lock';
+export type FrictionMode = 'hold_10s' | 'friction' | 'hard_lock';
 
 export type ShortPlatformKey =
   | 'ig_reels'
@@ -9,6 +9,15 @@ export type ShortPlatformKey =
   | 'yt_shorts'
   | 'snap_spotlight'
   | 'reddit_shorts';
+
+export interface FocusScheduleRule {
+  id: string;
+  label: string;
+  startMinutes: number;
+  endMinutes: number;
+  daysMask: number;
+  enabled: boolean;
+}
 
 export type PermissionGateType =
   | 'accessibility'
@@ -40,6 +49,8 @@ interface GuardianBlockerNativeModule {
     blockedPackages: string[],
     blockedUrls: string[],
     blockedShortPlatforms: string[],
+    dailyLimitsJson: string,
+    schedulesJson: string,
     blockUnmappedBrowsers: boolean,
     strictMode: boolean,
     frictionMode: FrictionMode,
@@ -47,6 +58,7 @@ interface GuardianBlockerNativeModule {
     focusEndEpochMs: number
   ): void;
   getInstalledApps(): Promise<InstalledAppInfo[]>;
+  getAppUsageMinutesToday(): Promise<Record<string, number>>;
   getPermissionStatuses(): PermissionStatuses;
   openPermissionSettings(type: PermissionGateType): boolean;
   getInterceptCountToday(): number;
@@ -54,6 +66,7 @@ interface GuardianBlockerNativeModule {
   getBorrowedMinutesToday(): number;
   clearBorrowedMinutesToday(): void;
   getFocusEndEpochMs(): number;
+  getLastServiceHeartbeatMs(): number;
 }
 
 const nativeModule =
@@ -67,6 +80,8 @@ export function syncConfig(
   blockedPackages: string[],
   blockedUrls: string[],
   blockedShortPlatforms: ShortPlatformKey[],
+  dailyLimitsJson: string,
+  schedulesJson: string,
   blockUnmappedBrowsers: boolean,
   strictMode: boolean,
   frictionMode: FrictionMode,
@@ -77,6 +92,8 @@ export function syncConfig(
     blockedPackages,
     blockedUrls,
     blockedShortPlatforms,
+    dailyLimitsJson,
+    schedulesJson,
     blockUnmappedBrowsers,
     strictMode,
     frictionMode,
@@ -88,6 +105,11 @@ export function syncConfig(
 export async function getInstalledApps(): Promise<InstalledAppInfo[]> {
   if (!nativeModule) return [];
   return nativeModule.getInstalledApps();
+}
+
+export async function getAppUsageMinutesToday(): Promise<Record<string, number>> {
+  if (!nativeModule) return {};
+  return nativeModule.getAppUsageMinutesToday();
 }
 
 export function getPermissionStatuses(): PermissionStatuses {
@@ -129,4 +151,9 @@ export function clearBorrowedMinutesToday(): void {
 export function getFocusEndEpochMs(): number {
   if (!nativeModule) return 0;
   return nativeModule.getFocusEndEpochMs();
+}
+
+export function getLastServiceHeartbeatMs(): number {
+  if (!nativeModule) return 0;
+  return nativeModule.getLastServiceHeartbeatMs();
 }

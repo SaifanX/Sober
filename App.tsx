@@ -16,11 +16,10 @@ import {
   setSetting,
   syncDatabaseToNative,
 } from './src/db/database';
-import { CleanInstagramScreen } from './src/screens/CleanInstagramScreen';
-import { CleanYouTubeScreen } from './src/screens/CleanYouTubeScreen';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { RulesScreen } from './src/screens/RulesScreen';
+import { SchedulesScreen } from './src/screens/SchedulesScreen';
 import { M3_COLORS, M3_SHAPE } from './src/theme/tokens';
 
 const Tab = createBottomTabNavigator();
@@ -101,7 +100,7 @@ export default function App() {
             <Tab.Screen
               name="Dashboard"
               options={{
-                tabBarLabel: 'Home',
+                tabBarLabel: 'Focus',
                 tabBarIcon: ({ focused, color }) => (
                   <M3TabIcon name="shield" focused={focused} color={color} />
                 ),
@@ -117,37 +116,19 @@ export default function App() {
               name="Rules"
               component={RulesScreen}
               options={{
-                tabBarLabel: 'Rules',
+                tabBarLabel: 'Blocklist',
                 tabBarIcon: ({ focused, color }) => (
-                  <M3TabIcon name="tune" focused={focused} color={color} />
+                  <M3TabIcon name="block" focused={focused} color={color} />
                 ),
               }}
             />
             <Tab.Screen
-              name="CleanIG"
-              component={CleanInstagramScreen}
+              name="Schedules"
+              component={SchedulesScreen}
               options={{
-                tabBarLabel: 'Clean IG',
+                tabBarLabel: 'Schedules',
                 tabBarIcon: ({ focused, color }) => (
-                  <M3TabIcon
-                    name="chat-bubble-outline"
-                    focused={focused}
-                    color={color}
-                  />
-                ),
-              }}
-            />
-            <Tab.Screen
-              name="CleanYT"
-              component={CleanYouTubeScreen}
-              options={{
-                tabBarLabel: 'Clean YT',
-                tabBarIcon: ({ focused, color }) => (
-                  <M3TabIcon
-                    name="play-circle-outline"
-                    focused={focused}
-                    color={color}
-                  />
+                  <M3TabIcon name="schedule" focused={focused} color={color} />
                 ),
               }}
             />
@@ -185,7 +166,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   navPill: {
-    width: 60,
+    width: 64,
     height: 32,
     borderRadius: M3_SHAPE.full,
     alignItems: 'center',
