@@ -16,6 +16,8 @@ import android.view.accessibility.AccessibilityManager
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONArray
+import org.json.JSONObject
 
 class GuardianBlockerModule : Module() {
   private val context: Context
@@ -38,33 +40,22 @@ class GuardianBlockerModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GuardianBlocker")
 
-    Function("syncConfig") {
-      blockedPackages: List<String>,
-      blockedUrls: List<String>,
-      blockedShortPlatforms: List<String>,
-      dailyLimitsJson: String,
-      schedulesJson: String,
-      sentencePoolJson: String,
-      blockUnmappedBrowsers: Boolean,
-      strictMode: Boolean,
-      frictionMode: String,
-      unlockSentence: String,
-      focusEndEpochMs: Double,
-      dailyUnlockCap: Int ->
+    Function("syncConfig") { payloadJson: String ->
+      val root = JSONObject(payloadJson)
       GuardianStateStore.syncConfig(
         context = context,
-        packages = blockedPackages,
-        urls = blockedUrls,
-        shortPlatforms = blockedShortPlatforms,
-        limitsJson = dailyLimitsJson,
-        schedulesJson = schedulesJson,
-        sentencePoolJson = sentencePoolJson,
-        blockUnmapped = blockUnmappedBrowsers,
-        strict = strictMode,
-        mode = frictionMode,
-        sentence = unlockSentence,
-        focusEndMs = focusEndEpochMs.toLong(),
-        unlockCap = dailyUnlockCap
+        packages = jsonArrayToStrings(root.optJSONArray("blockedPackages")),
+        urls = jsonArrayToStrings(root.optJSONArray("blockedUrls")),
+        shortPlatforms = jsonArrayToStrings(root.optJSONArray("blockedShortPlatforms")),
+        limitsJson = root.optString("dailyLimitsJson", "{}"),
+        schedulesJson = root.optString("schedulesJson", "[]"),
+        sentencePoolJson = root.optString("sentencePoolJson", "[]"),
+        blockUnmapped = root.optBoolean("blockUnmappedBrowsers", false),
+        strict = root.optBoolean("strictMode", false),
+        mode = root.optString("frictionMode", GuardianStateStore.MODE_HOLD_10S),
+        sentence = root.optString("unlockSentence", GuardianStateStore.DEFAULT_UNLOCK_SENTENCE),
+        focusEndMs = root.optDouble("focusEndEpochMs", 0.0).toLong(),
+        unlockCap = root.optInt("dailyUnlockCap", 0)
       )
     }
 
@@ -171,6 +162,18 @@ class GuardianBlockerModule : Module() {
     Function("getLastServiceHeartbeatMs") {
       GuardianStateStore.lastServiceHeartbeatMs.toDouble()
     }
+  }
+
+  private fun jsonArrayToStrings(arr: JSONArray?): List<String> {
+    if (arr == null) return emptyList()
+    val list = ArrayList<String>(arr.length())
+    for (i in 0 until arr.length()) {
+      val item = arr.optString(i, "").trim()
+      if (item.isNotEmpty()) {
+        list.add(item)
+      }
+    }
+    return list
   }
 
   private fun isDeviceAdminActive(): Boolean {

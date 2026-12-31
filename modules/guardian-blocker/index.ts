@@ -51,20 +51,7 @@ export interface InterceptEvent {
 }
 
 interface GuardianBlockerNativeModule {
-  syncConfig(
-    blockedPackages: string[],
-    blockedUrls: string[],
-    blockedShortPlatforms: string[],
-    dailyLimitsJson: string,
-    schedulesJson: string,
-    sentencePoolJson: string,
-    blockUnmappedBrowsers: boolean,
-    strictMode: boolean,
-    frictionMode: FrictionMode,
-    unlockSentence: string,
-    focusEndEpochMs: number,
-    dailyUnlockCap: number
-  ): void;
+  syncConfig(payloadJson: string): void;
   getInstalledApps(): Promise<InstalledAppInfo[]>;
   getAppUsageMinutesToday(): Promise<Record<string, number>>;
   getPermissionStatuses(): PermissionStatuses;
@@ -101,18 +88,20 @@ export function syncConfig(
   dailyUnlockCap: number
 ): void {
   nativeModule?.syncConfig(
-    blockedPackages,
-    blockedUrls,
-    blockedShortPlatforms,
-    dailyLimitsJson,
-    schedulesJson,
-    sentencePoolJson,
-    blockUnmappedBrowsers,
-    strictMode,
-    frictionMode,
-    unlockSentence,
-    focusEndEpochMs,
-    dailyUnlockCap
+    JSON.stringify({
+      blockedPackages,
+      blockedUrls,
+      blockedShortPlatforms,
+      dailyLimitsJson,
+      schedulesJson,
+      sentencePoolJson,
+      blockUnmappedBrowsers,
+      strictMode,
+      frictionMode,
+      unlockSentence,
+      focusEndEpochMs,
+      dailyUnlockCap,
+    })
   );
 }
 
