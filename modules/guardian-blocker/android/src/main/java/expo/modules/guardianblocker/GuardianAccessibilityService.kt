@@ -129,16 +129,25 @@ class GuardianAccessibilityService : AccessibilityService() {
       if (overlayActive && eventClass == "${applicationContext.packageName}.MainActivity") {
         manager?.dismiss()
       }
+      if (eventClass == "${applicationContext.packageName}.MainActivity") {
+        manager?.hideAllTabShields()
+      }
       return
     }
 
-    if (pkg == SYSTEM_UI_PACKAGE || cachedImePackages.contains(pkg)) {
+    if (pkg == SYSTEM_UI_PACKAGE) {
+      return
+    }
+
+    if (cachedImePackages.contains(pkg)) {
+      manager?.hideAllTabShields()
       return
     }
 
     // Scoped post-home grace: once launcher is reached, clear grace; ignore only the dismissed package
     if (cachedLauncherPackages.contains(pkg)) {
       GuardianStateStore.clearPostHomeGrace()
+      manager?.hideAllTabShields()
       if (overlayActive) {
         if (GuardianStateStore.isInOverlayDismissGuard(now)) {
           return
@@ -175,6 +184,10 @@ class GuardianAccessibilityService : AccessibilityService() {
           if (rootPkg != null && rootPkg == pkg && !isPackageRestricted(pkg, now)) {
             manager?.dismiss()
           }
+        }
+
+        if (!ShortsPlatformManager.isMonitoredPackage(pkg, GuardianStateStore.blockedShortPlatforms)) {
+          manager?.hideAllTabShields()
         }
 
         if (needsDeepInspection(pkg)) {
@@ -378,13 +391,26 @@ class GuardianAccessibilityService : AccessibilityService() {
 
   private fun runDeepInspection(expectedPkg: String) {
     val now = System.currentTimeMillis()
-    if (overlayManager?.isOverlayActiveOrPending() == true) return
+    if (overlayManager?.isOverlayActiveOrPending() == true) {
+      overlayManager?.hideAllTabShields()
+      return
+    }
+
+    val imeVisible = isImeWindowVisible()
+    if (imeVisible) {
+      overlayManager?.hideAllTabShields()
+    }
 
     // Inspect all visible application windows (catches split-screen and floating pop-up windows!)
     val candidateRoots = collectVisibleAppRoots(expectedPkg)
-    if (candidateRoots.isEmpty()) return
+    if (candidateRoots.isEmpty()) {
+      overlayManager?.hideAllTabShields()
+      return
+    }
 
     var matchedShorts = false
+    var computedTabShields: List<TabShieldTarget>? = null
+    val screenHeightPx = resources.displayMetrics.heightPixels
     try {
       for (root in candidateRoots) {
         val rootPkg = root.packageName?.toString() ?: continue
@@ -417,7 +443,7 @@ class GuardianAccessibilityService : AccessibilityService() {
           return
         }
 
-        // 2. Native in-app short-form blocking
+        // 2. Native in-app short-form blocking + bottom-bar tab touch-shield caps
         val shortFeatures = GuardianStateStore.blockedShortPlatforms
         val openShortFeature = ShortsPlatformManager.detectOpenShortFeed(
           packageName = rootPkg,
@@ -426,6 +452,7 @@ class GuardianAccessibilityService : AccessibilityService() {
         )
         if (openShortFeature != null) {
           matchedShorts = true
+          overlayManager?.hideAllTabShields()
           if (now - lastShortsBounceAtMs >= BOUNCE_COOLDOWN_MS) {
             consecutiveShortsHits = if (now - lastShortsBounceAtMs < 3_500L) {
               consecutiveShortsHits + 1
@@ -445,6 +472,17 @@ class GuardianAccessibilityService : AccessibilityService() {
             }
           }
           return
+        }
+
+        if (!imeVisible &&
+          ShortsPlatformManager.isMonitoredPackage(rootPkg, shortFeatures)
+        ) {
+          computedTabShields = ShortsPlatformManager.findTabShieldTargets(
+            packageName = rootPkg,
+            root = root,
+            enabledFeatures = shortFeatures,
+            screenHeightPx = screenHeightPx
+          )
         }
 
         // 3. Browser URL & short-form URL blocking across all discovered browsers
@@ -485,9 +523,23 @@ class GuardianAccessibilityService : AccessibilityService() {
       if (!matchedShorts) {
         consecutiveShortsHits = 0
       }
+      val shieldsToSync = computedTabShields
+      if (shieldsToSync != null) {
+        overlayManager?.syncTabShields(shieldsToSync)
+      } else {
+        overlayManager?.hideAllTabShields()
+      }
       for (node in candidateRoots) {
         recycleCompat(node)
       }
+    }
+  }
+
+  private fun isImeWindowVisible(): Boolean {
+    return try {
+      windows?.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true
+    } catch (_: Exception) {
+      false
     }
   }
 

@@ -1,11 +1,19 @@
 package expo.modules.guardianblocker
 
+import android.graphics.Rect
 import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.ArrayDeque
 
+data class TabShieldTarget(
+  val id: String,
+  val label: String,
+  val bounds: Rect
+)
+
 /**
- * Detects short-form feeds inside native social apps using both view IDs and a vertical swipe-velocity fallback.
+ * Detects short-form feeds inside native social apps AND locates bottom navigation tab buttons
+ * (Reels, Explore, YouTube Shorts) so Sober can place a touch-shield overlay directly over them.
  */
 object ShortsPlatformManager {
   const val KEY_IG_REELS = "ig_reels"
@@ -26,7 +34,6 @@ object ShortsPlatformManager {
     "com.instagram.android:id/clips_media_component"
   )
 
-  // Note: intentionally excludes action_bar_search_edit_text so DM search keeps working
   private val IG_EXPLORE_IDS = listOf(
     "com.instagram.android:id/explore_grid_view",
     "com.instagram.android:id/explore_action_bar_title",
@@ -64,9 +71,130 @@ object ShortsPlatformManager {
   }
 
   /**
-   * Swipe-velocity fallback: detects rapid consecutive vertical pager scrolls inside Reels/Shorts apps
-   * when Meta or Google renames an internal view ID.
+   * Locates bottom navigation tab button bounds for Reels, Explore, and YouTube Shorts.
+   * Only matches visible buttons inside the bottom 22% of the screen so mid-feed text is never covered.
    */
+  fun findTabShieldTargets(
+    packageName: String,
+    root: AccessibilityNodeInfo,
+    enabledFeatures: Set<String>,
+    screenHeightPx: Int
+  ): List<TabShieldTarget> {
+    if (enabledFeatures.isEmpty() || screenHeightPx <= 0) return emptyList()
+
+    val minBottomTopPx = (screenHeightPx * 0.78f).toInt()
+    val maxTabHeightPx = (screenHeightPx * 0.14f).toInt()
+    val targets = ArrayList<TabShieldTarget>(2)
+
+    if (packageName == INSTAGRAM_PKG) {
+      if (enabledFeatures.contains(KEY_IG_REELS)) {
+        val rect = findNodeBounds(
+          root = root,
+          viewIds = listOf("com.instagram.android:id/clips_tab"),
+          descKeywords = listOf("reels"),
+          minTopPx = minBottomTopPx,
+          maxHeightPx = maxTabHeightPx
+        )
+        if (rect != null) {
+          targets.add(TabShieldTarget("ig_reels_tab", "Instagram Reels", rect))
+        }
+      }
+
+      if (enabledFeatures.contains(KEY_IG_EXPLORE)) {
+        val rect = findNodeBounds(
+          root = root,
+          viewIds = listOf("com.instagram.android:id/search_tab"),
+          descKeywords = listOf("search and explore", "explore"),
+          minTopPx = minBottomTopPx,
+          maxHeightPx = maxTabHeightPx
+        )
+        if (rect != null) {
+          targets.add(TabShieldTarget("ig_explore_tab", "Instagram Explore", rect))
+        }
+      }
+    }
+
+    if ((packageName == YOUTUBE_PKG || packageName.contains("youtube")) &&
+      enabledFeatures.contains(KEY_YT_SHORTS)
+    ) {
+      val rect = findNodeBounds(
+        root = root,
+        viewIds = listOf("$packageName:id/pivot_bar_shorts"),
+        descKeywords = listOf("shorts"),
+        minTopPx = minBottomTopPx,
+        maxHeightPx = maxTabHeightPx
+      )
+      if (rect != null) {
+        targets.add(TabShieldTarget("yt_shorts_tab", "YouTube Shorts", rect))
+      }
+    }
+
+    return targets
+  }
+
+  @Suppress("DEPRECATION")
+  private fun findNodeBounds(
+    root: AccessibilityNodeInfo,
+    viewIds: List<String>,
+    descKeywords: List<String>,
+    minTopPx: Int,
+    maxHeightPx: Int
+  ): Rect? {
+    for (id in viewIds) {
+      var nodes: List<AccessibilityNodeInfo>? = null
+      try {
+        nodes = root.findAccessibilityNodeInfosByViewId(id)
+        if (!nodes.isNullOrEmpty()) {
+          for (n in nodes) {
+            val rect = extractValidBottomTabRect(n, minTopPx, maxHeightPx)
+            if (rect != null) return rect
+          }
+        }
+      } catch (_: Exception) {
+      } finally {
+        recycleAll(nodes)
+      }
+    }
+
+    for (kw in descKeywords) {
+      var nodes: List<AccessibilityNodeInfo>? = null
+      try {
+        nodes = root.findAccessibilityNodeInfosByText(kw)
+        if (!nodes.isNullOrEmpty()) {
+          for (n in nodes) {
+            val desc = n.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+            val txt = n.text?.toString()?.trim()?.lowercase() ?: ""
+            val matchesLabel = desc == kw ||
+              desc.startsWith("$kw,") ||
+              desc.startsWith("$kw ") ||
+              txt == kw
+            if (!matchesLabel) continue
+            val rect = extractValidBottomTabRect(n, minTopPx, maxHeightPx)
+            if (rect != null) return rect
+          }
+        }
+      } catch (_: Exception) {
+      } finally {
+        recycleAll(nodes)
+      }
+    }
+
+    return null
+  }
+
+  private fun extractValidBottomTabRect(
+    node: AccessibilityNodeInfo,
+    minTopPx: Int,
+    maxHeightPx: Int
+  ): Rect? {
+    if (!node.isVisibleToUser) return null
+    val rect = Rect()
+    node.getBoundsInScreen(rect)
+    if (rect.width() <= 0 || rect.height() <= 0) return null
+    if (rect.top < minTopPx || rect.height() > maxHeightPx) return null
+    return rect
+  }
+
   @Synchronized
   fun recordScrollAndCheckSwipeBurst(
     packageName: String,
@@ -84,7 +212,6 @@ object ShortsPlatformManager {
     ) {
       recentScrollTimestamps.removeFirst()
     }
-    // 4 rapid full-feed scroll gestures within 3.2s triggers only if user is binge-swiping
     if (recentScrollTimestamps.size >= 4) {
       recentScrollTimestamps.clear()
       return when {
@@ -179,13 +306,17 @@ object ShortsPlatformManager {
     } catch (_: Exception) {
       false
     } finally {
-      if (nodes != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        for (n in nodes) {
-          try {
-            n.recycle()
-          } catch (_: Exception) {
-          }
-        }
+      recycleAll(nodes)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun recycleAll(nodes: List<AccessibilityNodeInfo>?) {
+    if (nodes == null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+    for (n in nodes) {
+      try {
+        n.recycle()
+      } catch (_: Exception) {
       }
     }
   }

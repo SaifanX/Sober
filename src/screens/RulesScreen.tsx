@@ -488,8 +488,8 @@ export function RulesScreen() {
         <Text style={styles.cardTitle}>Block In-App Shorts & Reels</Text>
         <Text style={styles.cardSubtitle}>
           {igOrYtFullBlocked
-            ? 'Full IG/YT block is currently ON below. Disable full-app block if you want to open DMs/Search while blocking only Reels & Shorts.'
-            : 'Automatically bounce back from Reels or Shorts inside native apps and browsers.'}
+            ? 'Full IG/YT block is currently ON below. Disable full-app block if you want DMs/Search while Sober covers the Reels & Shorts tabs.'
+            : 'Covers the Reels, Explore & Shorts tab buttons with a touch-shield overlay and bounces out if opened from the feed.'}
         </Text>
         {SHORT_FEED_TOGGLES.map((item) => {
           const enabled = shortPlatformSet.has(item.key);

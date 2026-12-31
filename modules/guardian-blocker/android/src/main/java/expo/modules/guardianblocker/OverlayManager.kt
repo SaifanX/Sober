@@ -3,6 +3,7 @@ package expo.modules.guardianblocker
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -42,6 +43,7 @@ class OverlayManager(
   private var dismissToastRunnable: Runnable? = null
   private var holdTickRunnable: Runnable? = null
   private var pauseTickRunnable: Runnable? = null
+  private val activeTabShields = HashMap<String, Pair<View, Rect>>()
 
   @Volatile
   private var activeTargetKey: String? = null
@@ -102,6 +104,83 @@ class OverlayManager(
       windowManager.removeViewImmediate(view)
     } catch (_: Exception) {
     }
+  }
+
+  /**
+   * Places or updates non-focusable touch-absorbing caps directly over Reels/Explore/Shorts tab buttons.
+   */
+  fun syncTabShields(targets: List<TabShieldTarget>) {
+    mainHandler.post {
+      if (isShowingOrPending || targets.isEmpty()) {
+        removeAllTabShieldsImmediate()
+        return@post
+      }
+
+      val desiredIds = targets.map { it.id }.toSet()
+      val staleIds = activeTabShields.keys.filter { !desiredIds.contains(it) }
+      for (id in staleIds) {
+        val entry = activeTabShields.remove(id) ?: continue
+        try {
+          windowManager.removeViewImmediate(entry.first)
+        } catch (_: Exception) {
+        }
+      }
+
+      for (target in targets) {
+        val rect = target.bounds
+        val params = WindowManager.LayoutParams(
+          rect.width(),
+          rect.height(),
+          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+          PixelFormat.TRANSLUCENT
+        ).apply {
+          gravity = Gravity.TOP or Gravity.START
+          x = rect.left
+          y = rect.top
+        }
+
+        val existing = activeTabShields[target.id]
+        if (existing != null) {
+          if (existing.second != rect) {
+            try {
+              windowManager.updateViewLayout(existing.first, params)
+              activeTabShields[target.id] = existing.first to Rect(rect)
+            } catch (_: Exception) {
+            }
+          }
+          continue
+        }
+
+        try {
+          val shieldView =
+            LayoutInflater.from(context).inflate(R.layout.layout_tab_shield, null)
+          shieldView.setOnClickListener {
+            showToast("${target.label} covered by Sober")
+          }
+          windowManager.addView(shieldView, params)
+          activeTabShields[target.id] = shieldView to Rect(rect)
+        } catch (_: Exception) {
+        }
+      }
+    }
+  }
+
+  fun hideAllTabShields() {
+    if (activeTabShields.isEmpty()) return
+    mainHandler.post { removeAllTabShieldsImmediate() }
+  }
+
+  private fun removeAllTabShieldsImmediate() {
+    if (activeTabShields.isEmpty()) return
+    for ((_, pair) in activeTabShields) {
+      try {
+        windowManager.removeViewImmediate(pair.first)
+      } catch (_: Exception) {
+      }
+    }
+    activeTabShields.clear()
   }
 
   @SuppressLint("ClickableViewAccessibility")
@@ -285,9 +364,15 @@ class OverlayManager(
   }
 
   fun dismiss() {
+    removeAllTabShieldsOnMain()
     if (!isShowingOrPending) return
     resetState()
     mainHandler.post { detachViewOnly() }
+  }
+
+  private fun removeAllTabShieldsOnMain() {
+    if (activeTabShields.isEmpty()) return
+    mainHandler.post { removeAllTabShieldsImmediate() }
   }
 
   private fun dismissImmediate() {
