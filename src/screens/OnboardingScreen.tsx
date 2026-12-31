@@ -42,6 +42,8 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
   }, [refreshStatuses]);
 
   const coreReady = statuses.accessibility && statuses.overlay;
+  const serviceKilledByOs =
+    statuses.accessibilityConfigured && !statuses.accessibilityAlive;
   const completedCount = [
     statuses.accessibility,
     statuses.overlay,
@@ -86,17 +88,35 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
           </View>
         ) : null}
 
+        {serviceKilledByOs ? (
+          <View style={styles.infoBanner}>
+            <MaterialIcons
+              name="warning-amber"
+              size={20}
+              color={M3_COLORS.onTertiaryContainer}
+            />
+            <Text style={styles.infoBannerText}>
+              Accessibility is toggled on in Settings, but Android killed the
+              background service. Toggle Sober off and back on inside
+              Accessibility Settings to restart it.
+            </Text>
+          </View>
+        ) : null}
+
         <Text style={styles.groupHeading}>Required for app blocking</Text>
 
         {/* 1. Accessibility Service */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Accessibility Service</Text>
-            <StatusChip granted={statuses.accessibility} />
+            <StatusChip
+              granted={statuses.accessibility}
+              labelOverride={serviceKilledByOs ? 'Killed by OS' : undefined}
+            />
           </View>
           <Text style={styles.cardBody}>
-            Detects when a blocked app or URL opens so Sober can show the lock
-            overlay immediately.
+            Detects when a blocked app, Reel/Short, or URL opens so Sober can
+            show the lock overlay immediately.
           </Text>
 
           <View style={styles.helperCard}>
@@ -112,7 +132,13 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
 
           <View style={styles.btnRow}>
             <TactileButton
-              label={statuses.accessibility ? 'Enabled' : 'Open Accessibility'}
+              label={
+                statuses.accessibility
+                  ? 'Active'
+                  : serviceKilledByOs
+                    ? 'Restart Service'
+                    : 'Open Accessibility'
+              }
               variant={statuses.accessibility ? 'tonal' : 'filled'}
               icon={statuses.accessibility ? 'check' : 'accessibility-new'}
               onPress={() => openPermissionSettings('accessibility')}
@@ -148,15 +174,17 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
 
         <Text style={styles.groupHeading}>Recommended for reliability</Text>
 
-        {/* 3. Unrestricted Battery */}
+        {/* 3. Unrestricted Battery + Samsung unused-permissions tip */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Unrestricted Battery</Text>
             <StatusChip granted={statuses.batteryUnrestricted} optional />
           </View>
           <Text style={styles.cardBody}>
-            Keeps Android from putting Sober to sleep in the background. On
-            Samsung phones, also add Sober to "Never sleeping apps".
+            Keeps Android from putting Sober to sleep. On Samsung One UI, also
+            open App Info and turn OFF "Remove permissions if app is unused" /
+            "Pause app activity if unused", and add Sober to "Never sleeping
+            apps".
           </Text>
           <View style={styles.btnRow}>
             <TactileButton
@@ -186,13 +214,34 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
             <StatusChip granted={statuses.usageStats} optional />
           </View>
           <Text style={styles.cardBody}>
-            Helps verify foreground app switches across custom launchers.
+            Enables daily per-app time limits (e.g. 15m/day) and screen-time
+            readouts in Blocklist.
           </Text>
           <TactileButton
             label={statuses.usageStats ? 'Granted' : 'Open Usage Access'}
             variant={statuses.usageStats ? 'tonal' : 'outlined'}
             icon="query-stats"
             onPress={() => openPermissionSettings('usageStats')}
+          />
+        </View>
+
+        {/* 5. Optional Uninstall Lock (Device Admin) */}
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>OS Uninstall Lock</Text>
+            <StatusChip granted={statuses.deviceAdmin} optional />
+          </View>
+          <Text style={styles.cardBody}>
+            Optional Android Device Admin protection so Sober cannot be
+            uninstalled quickly from your launcher while Strict Mode is active.
+          </Text>
+          <TactileButton
+            label={
+              statuses.deviceAdmin ? 'Device Admin Active' : 'Enable Uninstall Lock'
+            }
+            variant={statuses.deviceAdmin ? 'tonal' : 'outlined'}
+            icon="admin-panel-settings"
+            onPress={() => openPermissionSettings('deviceAdmin')}
           />
         </View>
 
@@ -228,9 +277,11 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
 function StatusChip({
   granted,
   optional = false,
+  labelOverride,
 }: {
   granted: boolean;
   optional?: boolean;
+  labelOverride?: string;
 }) {
   return (
     <View
@@ -255,7 +306,7 @@ function StatusChip({
           },
         ]}
       >
-        {granted ? 'Active' : optional ? 'Optional' : 'Required'}
+        {labelOverride ?? (granted ? 'Active' : optional ? 'Optional' : 'Required')}
       </Text>
     </View>
   );

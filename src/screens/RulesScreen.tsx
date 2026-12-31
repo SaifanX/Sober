@@ -1,7 +1,9 @@
-import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useMemo, useState } from 'react';
 import {
   FlatList,
+  Modal,
   Pressable,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -27,8 +29,11 @@ import {
 } from '../ai/byokClient';
 import { TactileButton } from '../components/TactileButton';
 import {
+  exportRulesBackupJson,
   getGuardianSnapshot,
   GuardianStateSnapshot,
+  importRulesBackupJson,
+  normalizePhrase,
   removeBlockedUrl,
   rotateSentenceFromPool,
   setAppDailyLimit,
@@ -57,7 +62,7 @@ const SHORT_FEED_TOGGLES: Array<{
   {
     key: 'ig_explore',
     label: 'Instagram Explore',
-    sub: 'Blocks Explore & Search feed inside native Instagram',
+    sub: 'Blocks Explore grid inside native Instagram (keeps DM search)',
   },
   {
     key: 'yt_shorts',
@@ -77,6 +82,12 @@ const SHORT_FEED_TOGGLES: Array<{
 ];
 
 const LIMIT_CYCLE = [0, 15, 30, 60];
+const CAP_OPTIONS = [
+  { label: 'Unlimited', value: 0 },
+  { label: '2/day', value: 2 },
+  { label: '3/day', value: 3 },
+  { label: '5/day', value: 5 },
+];
 
 function nextLimitValue(current: number): number {
   const idx = LIMIT_CYCLE.indexOf(current);
@@ -165,12 +176,16 @@ export function RulesScreen() {
   const [nlError, setNlError] = useState<string | null>(null);
   const [proposedDiff, setProposedDiff] = useState<ProposedRuleDiff | null>(null);
   const [poolLoading, setPoolLoading] = useState(false);
+  const [importModalVisible, setImportModalVisible] = useState(false);
+  const [importJsonDraft, setImportJsonDraft] = useState('');
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
 
   const reload = useCallback(() => {
     const next = getGuardianSnapshot();
     setSnapshot(next);
     setSentenceDraft(next.settings.unlockSentence);
     void getStoredApiKey().then((k) => setHasAiKey(Boolean(k)));
+    void getInstalledApps().then(setInstalledApps);
     void getAppUsageMinutesToday().then(setUsageMinutes);
   }, []);
 
@@ -179,10 +194,6 @@ export function RulesScreen() {
       reload();
     }, [reload])
   );
-
-  useEffect(() => {
-    void getInstalledApps().then(setInstalledApps);
-  }, []);
 
   const blockedPackageMap = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -277,6 +288,13 @@ export function RulesScreen() {
     }
   };
 
+  const handleSaveSentence = () => {
+    const cleaned = normalizePhrase(sentenceDraft);
+    setSentenceDraft(cleaned);
+    setSetting('unlock_sentence', cleaned);
+    reload();
+  };
+
   const handleGeneratePool = async () => {
     setPoolLoading(true);
     try {
@@ -332,11 +350,36 @@ export function RulesScreen() {
     reload();
   };
 
+  const handleExportRules = async () => {
+    const json = exportRulesBackupJson();
+    await Share.share({
+      title: 'Sober Rules Backup',
+      message: json,
+    });
+  };
+
+  const handleImportRules = () => {
+    try {
+      importRulesBackupJson(importJsonDraft);
+      setImportJsonDraft('');
+      setImportModalVisible(false);
+      setBackupNotice('Rules imported cleanly.');
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      reload();
+    } catch {
+      setBackupNotice('Invalid backup JSON. Check formatting and try again.');
+    }
+  };
+
+  const igOrYtFullBlocked =
+    Boolean(blockedPackageMap.get('com.instagram.android')) ||
+    Boolean(blockedPackageMap.get('com.google.android.youtube'));
+
   const listHeader = (
     <View style={styles.headerContent}>
       <Text style={styles.screenTitle}>Blocklist & Limits</Text>
 
-      {/* 3-Way M3 Segmented Lock Mode */}
+      {/* 3-Way M3 Segmented Lock Mode + Daily Unlock Cap */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Unlock Style</Text>
         <View style={styles.segmentedBar}>
@@ -370,19 +413,19 @@ export function RulesScreen() {
 
         {snapshot.settings.frictionMode === 'friction' ? (
           <>
-            <Text style={styles.fieldLabel}>Unlock Phrase</Text>
+            <Text style={styles.fieldLabel}>
+              Unlock Phrase (5s mindful pause before typing)
+            </Text>
             <TextInput
               value={sentenceDraft}
-              onChangeText={setSentenceDraft}
-              onEndEditing={() => {
-                if (sentenceDraft.trim().length > 0) {
-                  setSetting('unlock_sentence', sentenceDraft.trim());
-                  reload();
-                }
-              }}
-              multiline
+              onChangeText={(txt) => setSentenceDraft(txt.replace(/\r?\n/g, ' '))}
+              onEndEditing={handleSaveSentence}
+              blurOnSubmit
+              returnKeyType="done"
+              onSubmitEditing={handleSaveSentence}
               placeholderTextColor={M3_COLORS.outline}
               style={styles.sentenceInput}
+              multiline
             />
             {hasAiKey ? (
               <View style={styles.row}>
@@ -411,14 +454,42 @@ export function RulesScreen() {
               : 'Hard Lock blocks temporary passes—only Return to Home is shown.'}
           </Text>
         )}
+
+        <Text style={styles.fieldLabel}>Daily 5-Min Pass Cap</Text>
+        <View style={styles.capRow}>
+          {CAP_OPTIONS.map((cap) => {
+            const active = snapshot.settings.dailyUnlockCap === cap.value;
+            return (
+              <Pressable
+                key={cap.value}
+                onPress={() => {
+                  setSetting('daily_unlock_cap', String(cap.value));
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  reload();
+                }}
+                style={[styles.capChip, active && styles.capChipActive]}
+              >
+                <Text
+                  style={[
+                    styles.capChipText,
+                    active && styles.capChipTextActive,
+                  ]}
+                >
+                  {cap.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       {/* In-App Short-Form Content Blocking */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Block In-App Shorts & Reels</Text>
         <Text style={styles.cardSubtitle}>
-          Automatically bounce back from Reels or Shorts inside native apps
-          even when the full app isn't blocked.
+          {igOrYtFullBlocked
+            ? 'Full IG/YT block is currently ON below. Disable full-app block if you want to open DMs/Search while blocking only Reels & Shorts.'
+            : 'Automatically bounce back from Reels or Shorts inside native apps and browsers.'}
         </Text>
         {SHORT_FEED_TOGGLES.map((item) => {
           const enabled = shortPlatformSet.has(item.key);
@@ -447,14 +518,15 @@ export function RulesScreen() {
         })}
       </View>
 
-      {/* Alternate Browsers */}
+      {/* Unmapped Browsers */}
       <View style={styles.card}>
         <View style={styles.switchRow}>
           <View style={styles.switchTextWrap}>
-            <Text style={styles.cardTitle}>Block Alternate Browsers</Text>
+            <Text style={styles.cardTitle}>Block Unmapped Browsers</Text>
             <Text style={styles.cardSubtitle}>
-              Pauses non-Chrome browsers during Focus Sessions and active
-              Schedules.
+              Blocks unmapped third-party browsers during Focus Sessions &
+              Schedules (Chrome, Firefox, Brave, Edge, Samsung Internet, Opera &
+              DuckDuckGo support URL filtering).
             </Text>
           </View>
           <Switch
@@ -529,7 +601,7 @@ export function RulesScreen() {
             onChangeText={setUrlInput}
             autoCapitalize="none"
             autoCorrect={false}
-            placeholder="e.g. x.com or m.youtube.com/shorts"
+            placeholder="e.g. x.com or youtube.com/shorts"
             placeholderTextColor={M3_COLORS.outline}
             style={[styles.input, styles.flexInput]}
             onSubmitEditing={handleAddUrl}
@@ -586,6 +658,37 @@ export function RulesScreen() {
         ))}
       </View>
 
+      {/* JSON Backup & Restore */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Backup & Restore</Text>
+        <Text style={styles.cardSubtitle}>
+          Export or import your blocklist, limits, and schedules as JSON before
+          updating dev APKs.
+        </Text>
+        {backupNotice ? (
+          <Text style={styles.backupNotice}>{backupNotice}</Text>
+        ) : null}
+        <View style={styles.row}>
+          <TactileButton
+            label="Export JSON"
+            variant="tonal"
+            icon="ios-share"
+            onPress={() => void handleExportRules()}
+            style={styles.flexBtn}
+          />
+          <TactileButton
+            label="Import JSON"
+            variant="outlined"
+            icon="download"
+            onPress={() => {
+              setBackupNotice(null);
+              setImportModalVisible(true);
+            }}
+            style={styles.flexBtn}
+          />
+        </View>
+      </View>
+
       {/* Installed Apps Header */}
       <View style={styles.appsSectionHeader}>
         <Text style={styles.cardTitle}>Apps & Daily Limits</Text>
@@ -612,6 +715,7 @@ export function RulesScreen() {
         data={mergedApps}
         keyExtractor={(item) => item.packageName}
         ListHeaderComponent={listHeader}
+        keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => (
           <InstalledAppRow
             app={item}
@@ -627,8 +731,43 @@ export function RulesScreen() {
         initialNumToRender={12}
         maxToRenderPerBatch={10}
         windowSize={5}
-        removeClippedSubviews
       />
+
+      <Modal
+        visible={importModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setImportModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.cardTitle}>Paste Sober Backup JSON</Text>
+            <TextInput
+              value={importJsonDraft}
+              onChangeText={setImportJsonDraft}
+              multiline
+              placeholder='{"version": 1, "packages": [...]}'
+              placeholderTextColor={M3_COLORS.outline}
+              style={styles.importInput}
+            />
+            <View style={styles.row}>
+              <TactileButton
+                label="Cancel"
+                variant="outlined"
+                onPress={() => setImportModalVisible(false)}
+                style={styles.flexBtn}
+              />
+              <TactileButton
+                label="Restore"
+                variant="filled"
+                onPress={handleImportRules}
+                haptic="none"
+                style={styles.flexBtn}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -727,6 +866,30 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
     textAlignVertical: 'top',
+  },
+  capRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  capChip: {
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.surface,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  capChipActive: {
+    backgroundColor: M3_COLORS.secondaryContainer,
+  },
+  capChipText: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  capChipTextActive: {
+    color: M3_COLORS.onSecondaryContainer,
   },
   row: {
     flexDirection: 'row',
@@ -836,5 +999,32 @@ const styles = StyleSheet.create({
   errorText: {
     color: M3_COLORS.error,
     fontSize: 12,
+  },
+  backupNotice: {
+    color: M3_COLORS.primary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderRadius: M3_SHAPE.extraLarge,
+    padding: 20,
+    gap: 12,
+  },
+  importInput: {
+    minHeight: 140,
+    maxHeight: 240,
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.medium,
+    padding: 12,
+    color: M3_COLORS.onSurface,
+    fontSize: 12,
+    textAlignVertical: 'top',
   },
 });

@@ -10,12 +10,17 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import {
+  NavigationProp,
+  ParamListBase,
+  useFocusEffect,
+  useNavigation,
+} from '@react-navigation/native';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
-  clearBorrowedMinutesToday,
-  getBorrowedMinutesToday,
+  consumeBorrowedMinutes,
+  getBorrowedMinutes,
   getInterceptCountToday,
   getInterceptEventsToday,
   getLastServiceHeartbeatMs,
@@ -24,7 +29,6 @@ import {
 } from '../../modules/guardian-blocker';
 import {
   generateDailyPatternMirror,
-  generateDynamicFrictionPool,
   getStoredApiKey,
 } from '../ai/byokClient';
 import { AiSettingsModal } from '../components/AiSettingsModal';
@@ -84,7 +88,7 @@ const FocusCountdownText = memo(function FocusCountdownText({
 });
 
 export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
-  const navigation = useNavigation<any>();
+  const navigation = useNavigation<NavigationProp<ParamListBase>>();
   const [snapshot, setSnapshot] = useState<GuardianStateSnapshot>(() =>
     getGuardianSnapshot()
   );
@@ -95,7 +99,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
     getInterceptCountToday()
   );
   const [borrowedMinutes, setBorrowedMinutes] = useState<number>(() =>
-    getBorrowedMinutesToday()
+    getBorrowedMinutes()
   );
   const [serviceLive, setServiceLive] = useState<boolean>(false);
   const [hasAiKey, setHasAiKey] = useState(false);
@@ -114,7 +118,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
     setSnapshot(next);
     setFocusLabelInput(next.settings.focusLabel);
     setInterceptsToday(getInterceptCountToday());
-    setBorrowedMinutes(getBorrowedMinutesToday());
+    setBorrowedMinutes(getBorrowedMinutes());
     setPermissions(perms);
     setServiceLive(perms.accessibility && perms.overlay && hb > 0);
     void getStoredApiKey().then((k) => setHasAiKey(Boolean(k)));
@@ -136,28 +140,27 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   }, [reloadState]);
 
   const isFocusActive = snapshot.settings.focusEndEpochMs > Date.now();
+  const strictLockedSession = isFocusActive && snapshot.settings.strictMode;
 
   const handleSessionCompleted = useCallback(() => {
-    clearBorrowedMinutesToday();
-    setSetting('focus_end_epoch_ms', '0');
+    pullQuickTileFocusState();
+    const latest = getGuardianSnapshot();
+    if (latest.settings.focusEndEpochMs <= Date.now()) {
+      setSetting('focus_end_epoch_ms', '0');
+    }
     reloadState();
   }, [reloadState]);
 
   const startFocusSession = (minutes: number) => {
     const cleanLabel = focusLabelInput.trim() || 'Deep Focus';
-    const debt = getBorrowedMinutesToday();
+    // Consume Focus Debt immediately so ending early or toggling Quick Tile never double-charges it
+    const debt = consumeBorrowedMinutes();
     const totalMinutes = minutes + debt;
     const endMs = Date.now() + totalMinutes * 60 * 1000;
     setSetting('focus_label', cleanLabel);
     setSetting('focus_end_epoch_ms', String(endMs));
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     reloadState();
-
-    if (hasAiKey) {
-      void generateDynamicFrictionPool(cleanLabel)
-        .then(() => reloadState())
-        .catch(() => {});
-    }
   };
 
   const endFocusSession = () => {
@@ -168,6 +171,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
   };
 
   const toggleStrictMode = (nextVal: boolean) => {
+    if (strictLockedSession) return;
     setSetting('strict_mode', nextVal ? '1' : '0');
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     reloadState();
@@ -193,6 +197,8 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
 
   const corePermissionsMissing =
     !permissions.accessibility || !permissions.overlay;
+  const serviceKilledByOs =
+    permissions.accessibilityConfigured && !permissions.accessibilityAlive;
   const activePackageCount = snapshot.packages.filter((p) => p.enabled).length;
   const limitedAppCount = Object.keys(snapshot.settings.dailyLimits).length;
   const activeShortsCount = snapshot.settings.blockedShortPlatforms.length;
@@ -268,7 +274,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           </View>
         </View>
 
-        {/* Permissions Health Banner */}
+        {/* Permissions / Dead-Service Health Banner */}
         {corePermissionsMissing ? (
           <Pressable
             onPress={onOpenPermissions}
@@ -276,15 +282,20 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
             accessibilityRole="button"
           >
             <MaterialIcons
-              name="shield"
+              name={serviceKilledByOs ? 'warning-amber' : 'shield'}
               size={22}
               color={M3_COLORS.onTertiaryContainer}
             />
             <View style={styles.setupTextWrap}>
-              <Text style={styles.setupTitle}>Finish shield permissions</Text>
+              <Text style={styles.setupTitle}>
+                {serviceKilledByOs
+                  ? 'Blocker service stopped by Android'
+                  : 'Finish shield permissions'}
+              </Text>
               <Text style={styles.setupBody}>
-                Enable Accessibility & Overlay so Sober can intercept blocked
-                apps immediately.
+                {serviceKilledByOs
+                  ? 'Tap to re-enable Accessibility and restore 0ms blocking.'
+                  : 'Enable Accessibility & Overlay so Sober can intercept blocked apps.'}
               </Text>
             </View>
             <MaterialIcons
@@ -308,8 +319,8 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
                 {borrowedMinutes}m Focus Debt
               </Text>
               <Text style={styles.setupBody}>
-                Added onto your next Focus Session. Temporary passes lock again
-                when your screen turns off.
+                Added automatically onto your next Focus Session. Temporary
+                passes lock again when your screen turns off.
               </Text>
             </View>
           </View>
@@ -364,7 +375,7 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           />
           <Text style={styles.heroSubtext}>
             {isFocusActive
-              ? `${snapshot.settings.focusLabel} · Play Store & extra browsers locked`
+              ? `${snapshot.settings.focusLabel} · Play Store & unmapped browsers locked`
               : borrowedMinutes > 0
                 ? `Next session includes +${borrowedMinutes}m borrowed time payback.`
                 : 'Blocked apps & Reels/Shorts are intercepted automatically.'}
@@ -403,13 +414,11 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           {isFocusActive ? (
             <TactileButton
               label={
-                snapshot.settings.strictMode
-                  ? 'Strict Mode Locked'
-                  : 'End Session'
+                strictLockedSession ? 'Strict Mode Locked' : 'End Session'
               }
               variant="outlined"
-              icon={snapshot.settings.strictMode ? 'lock' : 'stop'}
-              disabled={snapshot.settings.strictMode}
+              icon={strictLockedSession ? 'lock' : 'stop'}
+              disabled={strictLockedSession}
               onPress={endFocusSession}
               haptic="none"
             />
@@ -464,19 +473,21 @@ export function DashboardScreen({ onOpenPermissions }: DashboardScreenProps) {
           </View>
         </View>
 
-        {/* Smart Strict Mode */}
+        {/* Smart Strict Mode (locked during active Strict Focus Session) */}
         <View style={styles.card}>
           <View style={styles.switchRow}>
             <View style={styles.switchTextWrap}>
               <Text style={styles.cardTitle}>Strict Mode</Text>
               <Text style={styles.cardSubtitle}>
-                Protects Sober inside Android Settings while keeping Wi-Fi and
-                Bluetooth usable.
+                {strictLockedSession
+                  ? 'Locked until your current Focus Session finishes.'
+                  : 'Protects Sober inside Settings, Package Installer & Device Care while keeping Wi-Fi and Bluetooth usable.'}
               </Text>
             </View>
             <Switch
               value={snapshot.settings.strictMode}
               onValueChange={toggleStrictMode}
+              disabled={strictLockedSession}
               trackColor={{
                 false: M3_COLORS.surfaceContainerHighest,
                 true: M3_COLORS.primary,

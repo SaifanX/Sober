@@ -7,7 +7,7 @@ import android.service.quicksettings.TileService
 
 /**
  * Android Quick Settings Tile allowing 1-tap toggle of a 25-minute Sober Focus Session
- * directly from the notification shade.
+ * with lockscreen protection (unlockAndRun) so sessions cannot be cancelled from a locked screen.
  */
 class FocusQuickTileService : TileService() {
 
@@ -29,8 +29,15 @@ class FocusQuickTileService : TileService() {
 
   override fun onClick() {
     super.onClick()
-    GuardianStateStore.toggleQuickTileFocusSession(applicationContext)
-    updateTileUi()
+    if (isLocked) {
+      unlockAndRun {
+        GuardianStateStore.toggleQuickTileFocusSession(applicationContext)
+        updateTileUi()
+      }
+    } else {
+      GuardianStateStore.toggleQuickTileFocusSession(applicationContext)
+      updateTileUi()
+    }
   }
 
   private fun updateTileUi() {

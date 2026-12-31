@@ -1,6 +1,7 @@
 package expo.modules.guardianblocker
 
 import android.app.AppOpsManager
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -39,11 +40,13 @@ class GuardianBlockerModule : Module() {
       blockedShortPlatforms: List<String>,
       dailyLimitsJson: String,
       schedulesJson: String,
+      sentencePoolJson: String,
       blockUnmappedBrowsers: Boolean,
       strictMode: Boolean,
       frictionMode: String,
       unlockSentence: String,
-      focusEndEpochMs: Double ->
+      focusEndEpochMs: Double,
+      dailyUnlockCap: Int ->
       GuardianStateStore.syncConfig(
         context = context,
         packages = blockedPackages,
@@ -51,11 +54,13 @@ class GuardianBlockerModule : Module() {
         shortPlatforms = blockedShortPlatforms,
         limitsJson = dailyLimitsJson,
         schedulesJson = schedulesJson,
+        sentencePoolJson = sentencePoolJson,
         blockUnmapped = blockUnmappedBrowsers,
         strict = strictMode,
         mode = frictionMode,
         sentence = unlockSentence,
-        focusEndMs = focusEndEpochMs.toLong()
+        focusEndMs = focusEndEpochMs.toLong(),
+        unlockCap = dailyUnlockCap
       )
     }
 
@@ -109,11 +114,15 @@ class GuardianBlockerModule : Module() {
     }
 
     Function("getPermissionStatuses") {
+      val enabledInSettings = isAccessibilityEnabled()
       mapOf(
-        "accessibility" to isAccessibilityEnabled(),
+        "accessibility" to (enabledInSettings && GuardianAccessibilityService.isServiceConnected),
+        "accessibilityConfigured" to enabledInSettings,
+        "accessibilityAlive" to GuardianAccessibilityService.isServiceConnected,
         "overlay" to Settings.canDrawOverlays(context),
         "usageStats" to isUsageStatsGranted(),
-        "batteryUnrestricted" to isBatteryUnrestricted()
+        "batteryUnrestricted" to isBatteryUnrestricted(),
+        "deviceAdmin" to isDeviceAdminActive()
       )
     }
 
@@ -129,12 +138,16 @@ class GuardianBlockerModule : Module() {
       GuardianStateStore.getInterceptEventsToday(context)
     }
 
-    Function("getBorrowedMinutesToday") {
-      GuardianStateStore.getBorrowedMinutesToday(context)
+    Function("getBorrowedMinutes") {
+      GuardianStateStore.getBorrowedMinutes(context)
     }
 
-    Function("clearBorrowedMinutesToday") {
-      GuardianStateStore.clearBorrowedMinutesToday(context)
+    Function("consumeBorrowedMinutes") {
+      GuardianStateStore.consumeBorrowedMinutes(context)
+    }
+
+    Function("getUnlocksToday") {
+      GuardianStateStore.getUnlocksToday(context)
     }
 
     Function("getFocusEndEpochMs") {
@@ -145,6 +158,13 @@ class GuardianBlockerModule : Module() {
     Function("getLastServiceHeartbeatMs") {
       GuardianStateStore.lastServiceHeartbeatMs.toDouble()
     }
+  }
+
+  private fun isDeviceAdminActive(): Boolean {
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+      ?: return false
+    val admin = ComponentName(context, SoberDeviceAdminReceiver::class.java)
+    return dpm.isAdminActive(admin)
   }
 
   private fun isAccessibilityEnabled(): Boolean {
@@ -216,6 +236,16 @@ class GuardianBlockerModule : Module() {
       "usageStats" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, pkgUri)
       "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
       "appInfo" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+      "deviceAdmin" -> Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+        putExtra(
+          DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+          ComponentName(context, SoberDeviceAdminReceiver::class.java)
+        )
+        putExtra(
+          DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+          "Prevents accidental uninstallation of Sober while Strict Mode is enabled."
+        )
+      }
       "samsungBattery" -> Intent().apply {
         component = ComponentName(
           "com.samsung.android.lool",

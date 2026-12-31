@@ -10,6 +10,7 @@ import {
 } from '../../modules/guardian-blocker';
 
 const API_KEY_STORAGE_KEY = 'sober_byok_api_key';
+const FETCH_TIMEOUT_MS = 15_000;
 
 export interface ProposedRuleDiff {
   packagesToBlock: Array<{ packageName: string; label: string }>;
@@ -54,6 +55,25 @@ export function normalizeBaseUrl(rawUrl: string, provider: AiProvider): string {
     .replace(/\/models$/i, '');
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callModelDirect(opts: {
   provider: AiProvider;
   baseUrl: string;
@@ -70,7 +90,7 @@ async function callModelDirect(opts: {
       opts.model
     )}:generateContent`;
 
-    const response = await fetch(endpoint, {
+    const response = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -111,7 +131,7 @@ async function callModelDirect(opts: {
   const endpoint = `${base}/chat/completions`;
 
   const doOpenAiFetch = async (withResponseFormat: boolean) => {
-    return fetch(endpoint, {
+    return fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -189,7 +209,7 @@ export async function fetchAvailableModels(
   const base = normalizeBaseUrl(rawBaseUrl, provider);
 
   if (provider === 'gemini') {
-    const res = await fetch(`${base}/models`, {
+    const res = await fetchWithTimeout(`${base}/models`, {
       headers: { 'x-goog-api-key': key },
     });
     if (!res.ok) {
@@ -219,7 +239,7 @@ export async function fetchAvailableModels(
 
   let lastStatus = 0;
   for (const url of candidateUrls) {
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       headers: { Authorization: `Bearer ${key}` },
     });
     lastStatus = res.status;
@@ -294,7 +314,7 @@ export async function generateDynamicFrictionPool(
   const systemPrompt =
     'You write short grounding sentences for Sober, an Android focus blocker. Return strict JSON only: {"sentences": string[]}.';
   const userPrompt = [
-    `Generate 12 distinct plain-ASCII sentences (no quotes, no emojis, no newlines, 10 to 14 words each).`,
+    `Generate 12 distinct plain-ASCII sentences (no quotes, no apostrophes, no hyphens, no emojis, no newlines, 10 to 14 words each).`,
     `Context: session="${focusLabel}", time="${timeOfDay}".`,
     `Each sentence should state choosing "${focusLabel}" over autopilot scrolling right now.`,
   ].join('\n');
@@ -305,7 +325,11 @@ export async function generateDynamicFrictionPool(
     ? parsed.sentences
         .filter((s): s is string => typeof s === 'string')
         .map((s) =>
-          s.replace(/[^a-zA-Z0-9 ,.']/g, '').replace(/\s+/g, ' ').trim()
+          s
+            .replace(/[-–—]/g, ' ')
+            .replace(/[^a-zA-Z0-9 ,.]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
         )
         .filter((s) => {
           const words = s.split(' ').filter(Boolean);
@@ -326,13 +350,13 @@ export async function buildRulesFromNaturalLanguage(
   requestText: string,
   installedApps: InstalledAppInfo[]
 ): Promise<ProposedRuleDiff> {
+  // Include ALL installed apps (compact format) so R-Z packages (Reddit, Snapchat, TikTok, X, YouTube) are never clipped
   const compactApps = installedApps
-    .slice(0, 120)
-    .map((a) => `${a.label} (${a.packageName})`)
+    .map((a) => `${a.label}|${a.packageName}`)
     .join('\n');
 
   const systemPrompt =
-    'Map a user distraction-blocking request to exact Android package names from the provided installed list and clean domain/path URL rules. Return strict JSON only: {"packagesToBlock":[{"packageName":string,"label":string}],"urlPatternsToBlock":string[],"rationale":string}. Never invent package names not in the installed list.';
+    'Map a user distraction-blocking request to exact Android package names from the provided list (format Label|packageName) and clean domain/path URL rules. Return strict JSON only: {"packagesToBlock":[{"packageName":string,"label":string}],"urlPatternsToBlock":string[],"rationale":string}. Never invent package names not in the provided list.';
   const userPrompt = `User request: "${requestText}"\n\nInstalled apps:\n${compactApps}`;
 
   const raw = await callByokModel(systemPrompt, userPrompt, true);
@@ -363,7 +387,7 @@ export async function buildRulesFromNaturalLanguage(
         .trim()
         .toLowerCase()
         .replace(/^https?:\/\//, '')
-        .replace(/^www\./, '')
+        .replace(/^(www\.|m\.|mobile\.)/, '')
         .replace(/\/+$/, '')
     )
     .filter((u) => u.length >= 3 && u.includes('.'));
@@ -375,11 +399,19 @@ export async function buildRulesFromNaturalLanguage(
   };
 }
 
+function getLocalDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export async function generateDailyPatternMirror(
   events: InterceptEvent[],
   totalCount: number
 ): Promise<string> {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalDateKey();
   if (totalCount === 0 || events.length === 0) {
     const emptyText =
       'Zero distraction intercepts logged today. Your boundary held cleanly.';
@@ -403,7 +435,7 @@ export async function generateDailyPatternMirror(
 
   const systemPrompt =
     'Write a razor-sharp 2-sentence behavioral observation for Sober. No emojis, no bullet points, max 42 words total.';
-  const userPrompt = `Total intercepts today: ${totalCount}\nHourly breakdown:\n${summaryLines}\n\nWrite 2 concise sentences noting the peak window/app and one concrete schedule or mode adjustment.`;
+  const userPrompt = `Total intercepts today: ${totalCount}\nRecent hourly breakdown:\n${summaryLines}\n\nWrite 2 concise sentences noting the peak window/app and one concrete schedule or mode adjustment.`;
 
   const text = await callByokModel(systemPrompt, userPrompt, false);
   const clean = text.replace(/\s+/g, ' ').trim();

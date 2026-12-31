@@ -25,6 +25,7 @@ export type PermissionGateType =
   | 'usageStats'
   | 'battery'
   | 'appInfo'
+  | 'deviceAdmin'
   | 'samsungBattery';
 
 export interface InstalledAppInfo {
@@ -34,9 +35,12 @@ export interface InstalledAppInfo {
 
 export interface PermissionStatuses {
   accessibility: boolean;
+  accessibilityConfigured: boolean;
+  accessibilityAlive: boolean;
   overlay: boolean;
   usageStats: boolean;
   batteryUnrestricted: boolean;
+  deviceAdmin: boolean;
 }
 
 export interface InterceptEvent {
@@ -51,11 +55,13 @@ interface GuardianBlockerNativeModule {
     blockedShortPlatforms: string[],
     dailyLimitsJson: string,
     schedulesJson: string,
+    sentencePoolJson: string,
     blockUnmappedBrowsers: boolean,
     strictMode: boolean,
     frictionMode: FrictionMode,
     unlockSentence: string,
-    focusEndEpochMs: number
+    focusEndEpochMs: number,
+    dailyUnlockCap: number
   ): void;
   getInstalledApps(): Promise<InstalledAppInfo[]>;
   getAppUsageMinutesToday(): Promise<Record<string, number>>;
@@ -63,8 +69,9 @@ interface GuardianBlockerNativeModule {
   openPermissionSettings(type: PermissionGateType): boolean;
   getInterceptCountToday(): number;
   getInterceptEventsToday(): InterceptEvent[];
-  getBorrowedMinutesToday(): number;
-  clearBorrowedMinutesToday(): void;
+  getBorrowedMinutes(): number;
+  consumeBorrowedMinutes(): number;
+  getUnlocksToday(): number;
   getFocusEndEpochMs(): number;
   getLastServiceHeartbeatMs(): number;
 }
@@ -82,11 +89,13 @@ export function syncConfig(
   blockedShortPlatforms: ShortPlatformKey[],
   dailyLimitsJson: string,
   schedulesJson: string,
+  sentencePoolJson: string,
   blockUnmappedBrowsers: boolean,
   strictMode: boolean,
   frictionMode: FrictionMode,
   unlockSentence: string,
-  focusEndEpochMs: number
+  focusEndEpochMs: number,
+  dailyUnlockCap: number
 ): void {
   nativeModule?.syncConfig(
     blockedPackages,
@@ -94,11 +103,13 @@ export function syncConfig(
     blockedShortPlatforms,
     dailyLimitsJson,
     schedulesJson,
+    sentencePoolJson,
     blockUnmappedBrowsers,
     strictMode,
     frictionMode,
     unlockSentence,
-    focusEndEpochMs
+    focusEndEpochMs,
+    dailyUnlockCap
   );
 }
 
@@ -116,9 +127,12 @@ export function getPermissionStatuses(): PermissionStatuses {
   if (!nativeModule) {
     return {
       accessibility: false,
+      accessibilityConfigured: false,
+      accessibilityAlive: false,
       overlay: false,
       usageStats: false,
       batteryUnrestricted: false,
+      deviceAdmin: false,
     };
   }
   return nativeModule.getPermissionStatuses();
@@ -139,13 +153,19 @@ export function getInterceptEventsToday(): InterceptEvent[] {
   return nativeModule.getInterceptEventsToday();
 }
 
-export function getBorrowedMinutesToday(): number {
+export function getBorrowedMinutes(): number {
   if (!nativeModule) return 0;
-  return nativeModule.getBorrowedMinutesToday();
+  return nativeModule.getBorrowedMinutes();
 }
 
-export function clearBorrowedMinutesToday(): void {
-  nativeModule?.clearBorrowedMinutesToday();
+export function consumeBorrowedMinutes(): number {
+  if (!nativeModule) return 0;
+  return nativeModule.consumeBorrowedMinutes();
+}
+
+export function getUnlocksToday(): number {
+  if (!nativeModule) return 0;
+  return nativeModule.getUnlocksToday();
 }
 
 export function getFocusEndEpochMs(): number {

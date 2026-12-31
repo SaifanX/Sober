@@ -1,9 +1,11 @@
 package expo.modules.guardianblocker
 
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
+import java.util.ArrayDeque
 
 /**
- * Detects addictive short-form feeds inside native apps across multiple OEM/app-version view IDs.
+ * Detects short-form feeds inside native social apps using both view IDs and a vertical swipe-velocity fallback.
  */
 object ShortsPlatformManager {
   const val KEY_IG_REELS = "ig_reels"
@@ -24,10 +26,11 @@ object ShortsPlatformManager {
     "com.instagram.android:id/clips_media_component"
   )
 
+  // Note: intentionally excludes action_bar_search_edit_text so DM search keeps working
   private val IG_EXPLORE_IDS = listOf(
-    "com.instagram.android:id/action_bar_search_edit_text",
     "com.instagram.android:id/explore_grid_view",
-    "com.instagram.android:id/search_tab"
+    "com.instagram.android:id/explore_action_bar_title",
+    "com.instagram.android:id/discovery_grid"
   )
 
   private val YT_SHORTS_SUFFIXES = listOf(
@@ -39,8 +42,11 @@ object ShortsPlatformManager {
 
   private val INSTAGRAM_SHORTS_URLS = listOf("instagram.com/reels")
   private val INSTAGRAM_EXPLORE_URLS = listOf("instagram.com/explore")
-  private val YOUTUBE_SHORTS_URLS = listOf("youtube.com/shorts", "m.youtube.com/shorts")
+  private val YOUTUBE_SHORTS_URLS = listOf("youtube.com/shorts")
   private val SNAP_URLS = listOf("snapchat.com/spotlight", "snapchat.com/discover")
+
+  private val recentScrollTimestamps = ArrayDeque<Long>()
+  private var lastScrollPkg: String? = null
 
   fun isMonitoredPackage(pkg: String, enabledFeatures: Set<String>): Boolean {
     if (enabledFeatures.isEmpty()) return false
@@ -55,6 +61,42 @@ object ShortsPlatformManager {
         enabledFeatures.contains(KEY_REDDIT_SHORTS)
       else -> false
     }
+  }
+
+  /**
+   * Swipe-velocity fallback: detects rapid consecutive vertical pager scrolls inside Reels/Shorts apps
+   * when Meta or Google renames an internal view ID.
+   */
+  @Synchronized
+  fun recordScrollAndCheckSwipeBurst(
+    packageName: String,
+    nowMs: Long,
+    enabledFeatures: Set<String>
+  ): String? {
+    if (!isMonitoredPackage(packageName, enabledFeatures)) return null
+    if (lastScrollPkg != packageName) {
+      recentScrollTimestamps.clear()
+      lastScrollPkg = packageName
+    }
+    recentScrollTimestamps.addLast(nowMs)
+    while (recentScrollTimestamps.isNotEmpty() &&
+      nowMs - recentScrollTimestamps.first() > 3_200L
+    ) {
+      recentScrollTimestamps.removeFirst()
+    }
+    // 4 rapid full-feed scroll gestures within 3.2s triggers only if user is binge-swiping
+    if (recentScrollTimestamps.size >= 4) {
+      recentScrollTimestamps.clear()
+      return when {
+        packageName == INSTAGRAM_PKG && enabledFeatures.contains(KEY_IG_REELS) ->
+          "Instagram Reels (Swipe Guard)"
+        (packageName == YOUTUBE_PKG || packageName.contains("youtube")) &&
+          enabledFeatures.contains(KEY_YT_SHORTS) ->
+          "YouTube Shorts (Swipe Guard)"
+        else -> null
+      }
+    }
+    return null
   }
 
   fun detectOpenShortFeed(
@@ -106,33 +148,45 @@ object ShortsPlatformManager {
 
   fun detectBlockedShortUrl(normalizedUrl: String, enabledFeatures: Set<String>): String? {
     if (enabledFeatures.contains(KEY_IG_REELS) &&
-      INSTAGRAM_SHORTS_URLS.any { normalizedUrl.contains(it) }
+      INSTAGRAM_SHORTS_URLS.any { BrowserManager.urlMatchesRule(normalizedUrl, it) }
     ) {
       return "Instagram Reels"
     }
     if (enabledFeatures.contains(KEY_IG_EXPLORE) &&
-      INSTAGRAM_EXPLORE_URLS.any { normalizedUrl.contains(it) }
+      INSTAGRAM_EXPLORE_URLS.any { BrowserManager.urlMatchesRule(normalizedUrl, it) }
     ) {
       return "Instagram Explore"
     }
     if (enabledFeatures.contains(KEY_YT_SHORTS) &&
-      YOUTUBE_SHORTS_URLS.any { normalizedUrl.contains(it) }
+      YOUTUBE_SHORTS_URLS.any { BrowserManager.urlMatchesRule(normalizedUrl, it) }
     ) {
       return "YouTube Shorts"
     }
     if (enabledFeatures.contains(KEY_SNAP_SPOTLIGHT) &&
-      SNAP_URLS.any { normalizedUrl.contains(it) }
+      SNAP_URLS.any { BrowserManager.urlMatchesRule(normalizedUrl, it) }
     ) {
       return "Snapchat Spotlight"
     }
     return null
   }
 
+  @Suppress("DEPRECATION")
   private fun hasNodeById(root: AccessibilityNodeInfo, viewId: String): Boolean {
+    var nodes: List<AccessibilityNodeInfo>? = null
     return try {
-      root.findAccessibilityNodeInfosByViewId(viewId).isNotEmpty()
+      nodes = root.findAccessibilityNodeInfosByViewId(viewId)
+      !nodes.isNullOrEmpty()
     } catch (_: Exception) {
       false
+    } finally {
+      if (nodes != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        for (n in nodes) {
+          try {
+            n.recycle()
+          } catch (_: Exception) {
+          }
+        }
+      }
     }
   }
 }

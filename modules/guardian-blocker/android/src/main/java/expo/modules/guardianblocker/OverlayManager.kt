@@ -41,6 +41,7 @@ class OverlayManager(
   private var activeToastView: View? = null
   private var dismissToastRunnable: Runnable? = null
   private var holdTickRunnable: Runnable? = null
+  private var pauseTickRunnable: Runnable? = null
 
   @Volatile
   private var activeTargetKey: String? = null
@@ -53,18 +54,18 @@ class OverlayManager(
 
   private var suppressWatcher = false
 
-  @Volatile
-  private var backInvokedCallback: Any? = null
-
   fun isOverlayActiveOrPending(): Boolean = isShowingOrPending
 
   fun getActiveTargetKey(): String? = activeTargetKey
 
   fun getActiveSourcePackage(): String? = activeSourcePackage
 
+  /**
+   * Uses TYPE_ACCESSIBILITY_OVERLAY + clamped alpha so Android 12+ never blocks pass-through touches
+   * underneath the floating toast pill.
+   */
   fun showToast(message: String) {
     mainHandler.post {
-      if (!Settings.canDrawOverlays(context)) return@post
       removeToastImmediate()
       try {
         val view = LayoutInflater.from(context).inflate(R.layout.layout_toast_pill, null)
@@ -72,13 +73,14 @@ class OverlayManager(
         val params = WindowManager.LayoutParams(
           WindowManager.LayoutParams.WRAP_CONTENT,
           WindowManager.LayoutParams.WRAP_CONTENT,
-          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
           WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
           PixelFormat.TRANSLUCENT
         ).apply {
           gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
           y = 96
+          alpha = 0.78f
         }
         windowManager.addView(view, params)
         activeToastView = view
@@ -131,10 +133,10 @@ class OverlayManager(
 
       detachViewOnly()
 
-      val effectiveMode = if (forceHardLock) {
-        GuardianStateStore.MODE_HARD_LOCK
-      } else {
-        GuardianStateStore.frictionMode
+      val capReached = GuardianStateStore.isUnlockCapReached(context)
+      val effectiveMode = when {
+        forceHardLock || capReached -> GuardianStateStore.MODE_HARD_LOCK
+        else -> GuardianStateStore.frictionMode
       }
       val hardLock = effectiveMode == GuardianStateStore.MODE_HARD_LOCK
       val holdMode = effectiveMode == GuardianStateStore.MODE_HOLD_10S
@@ -147,6 +149,7 @@ class OverlayManager(
       val tvBlockedTarget = contentView.findViewById<TextView>(R.id.tvBlockedTarget)
       val tvModeSubtitle = contentView.findViewById<TextView>(R.id.tvModeSubtitle)
       val llFrictionSection = contentView.findViewById<LinearLayout>(R.id.llFrictionSection)
+      val tvFrictionPrompt = contentView.findViewById<TextView>(R.id.tvFrictionPrompt)
       val tvTargetSentence = contentView.findViewById<TextView>(R.id.tvTargetSentence)
       val tvTypoStatus = contentView.findViewById<TextView>(R.id.tvTypoStatus)
       val etFrictionInput = contentView.findViewById<EditText>(R.id.etFrictionInput)
@@ -162,15 +165,19 @@ class OverlayManager(
       tvBlockedTarget.text = displayTarget
 
       btnReturnHome.setOnClickListener {
-        GuardianStateStore.setPostHomeGrace()
+        GuardianStateStore.setPostHomeGrace(sourcePackage)
         dismissImmediate()
         onReturnHomeRequested()
       }
 
-      val debt = GuardianStateStore.getBorrowedMinutesToday(context)
+      val debt = GuardianStateStore.getBorrowedMinutes(context)
       when {
         hardLock -> {
-          tvModeSubtitle.text = "Hard Lock is active. Return to your home screen."
+          tvModeSubtitle.text = if (capReached && !forceHardLock) {
+            "Daily unlock limit (${GuardianStateStore.dailyUnlockCap}) reached for today."
+          } else {
+            "Hard Lock is active. Return to your home screen."
+          }
           llFrictionSection.visibility = View.GONE
           llHoldSection.visibility = View.GONE
           tvHardLockNotice.visibility = View.VISIBLE
@@ -198,7 +205,7 @@ class OverlayManager(
           tvModeSubtitle.text = if (debt > 0) {
             "Unlocking borrows 5m onto your ${debt}m focus debt (locks on screen-off)."
           } else {
-            "Unlocking borrows 5m onto your next Focus Session (locks on screen-off)."
+            "Unlocking borrows 5m onto your next Focus Session (locks again on screen-off)."
           }
           llHoldSection.visibility = View.GONE
           tvHardLockNotice.visibility = View.GONE
@@ -214,19 +221,13 @@ class OverlayManager(
             targetSentence = targetSentence,
             targetKey = targetKey
           )
+          startMindfulTypingPause(etFrictionInput, tvFrictionPrompt)
         }
       }
 
-      val baseFlags =
-        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-          WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-
-      val flags = if (hardLock || holdMode) {
-        baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-      } else {
-        baseFlags
-      }
+      // Omit FLAG_NOT_FOCUSABLE across ALL modes so Back presses never leak through to the app underneath.
+      // Omit FLAG_LAYOUT_NO_LIMITS so SOFT_INPUT_ADJUST_RESIZE + ScrollView fitsSystemWindows works reliably.
+      val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
 
       val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.MATCH_PARENT,
@@ -238,27 +239,49 @@ class OverlayManager(
         gravity = Gravity.CENTER
         @Suppress("DEPRECATION")
         softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-          WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+          WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
       }
 
       try {
         windowManager.addView(wrapper, params)
         containerView = wrapper
-        registerOnBackCallback(wrapper)
-
-        if (!hardLock && !holdMode) {
-          etFrictionInput.post {
-            etFrictionInput.requestFocus()
-            val imm =
-              context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(etFrictionInput, InputMethodManager.SHOW_IMPLICIT)
-          }
-        }
       } catch (_: Exception) {
         resetState()
         onReturnHomeRequested()
       }
     }
+  }
+
+  private fun startMindfulTypingPause(editText: EditText, promptView: TextView) {
+    stopPauseTimer()
+    var secsLeft = 5
+    editText.isEnabled = false
+    editText.alpha = 0.55f
+    promptView.text = "Take a breath (${secsLeft}s) before typing..."
+
+    val tick = object : Runnable {
+      override fun run() {
+        if (!isShowingOrPending) return
+        secsLeft--
+        if (secsLeft <= 0) {
+          stopPauseTimer()
+          editText.isEnabled = true
+          editText.alpha = 1.0f
+          promptView.text = "Type this phrase for a 5-minute pass"
+          editText.post {
+            editText.requestFocus()
+            val imm =
+              context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
+          }
+        } else {
+          promptView.text = "Take a breath (${secsLeft}s) before typing..."
+          mainHandler.postDelayed(this, 1_000L)
+        }
+      }
+    }
+    pauseTickRunnable = tick
+    mainHandler.postDelayed(tick, 1_000L)
   }
 
   fun dismiss() {
@@ -274,6 +297,7 @@ class OverlayManager(
 
   private fun resetState() {
     stopHoldTimer()
+    stopPauseTimer()
     isShowingOrPending = false
     activeTargetKey = null
     activeSourcePackage = null
@@ -284,10 +308,15 @@ class OverlayManager(
     holdTickRunnable = null
   }
 
+  private fun stopPauseTimer() {
+    pauseTickRunnable?.let { mainHandler.removeCallbacks(it) }
+    pauseTickRunnable = null
+  }
+
   private fun detachViewOnly() {
     stopHoldTimer()
+    stopPauseTimer()
     val view = containerView ?: return
-    unregisterOnBackCallback(view)
     try {
       val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
       imm?.hideSoftInputFromWindow(view.windowToken, 0)
@@ -395,8 +424,9 @@ class OverlayManager(
         if (suppressWatcher) return
         val typed = s?.toString() ?: ""
 
+        // Allow up to 3-char IME composing/burst commits while blocking full pastes
         val delta = typed.length - previousValidText.length
-        if (delta > 1) {
+        if (delta > 3) {
           restorePrefix(editText, previousValidText, statusText, "Paste blocked")
           return
         }
@@ -446,29 +476,39 @@ class OverlayManager(
     statusText.setTextColor(0xFFF2B8B5.toInt())
   }
 
-  private fun registerOnBackCallback(view: View) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val callback = OnBackInvokedCallback {}
-      backInvokedCallback = callback
-      view.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
-        OnBackInvokedDispatcher.PRIORITY_OVERLAY,
-        callback
-      )
-    }
-  }
-
-  private fun unregisterOnBackCallback(view: View) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val callback = backInvokedCallback as? OnBackInvokedCallback ?: return
-      view.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
-      backInvokedCallback = null
-    }
-  }
-
   private class InterceptFrameLayout(
     context: Context,
     private val onBackPressed: () -> Boolean
   ) : FrameLayout(context) {
+
+    @Volatile
+    private var backCallback: Any? = null
+
+    override fun onAttachedToWindow() {
+      super.onAttachedToWindow()
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val cb = OnBackInvokedCallback {
+          onBackPressed()
+        }
+        backCallback = cb
+        findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+          OnBackInvokedDispatcher.PRIORITY_OVERLAY,
+          cb
+        )
+      }
+    }
+
+    override fun onDetachedFromWindow() {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val cb = backCallback as? OnBackInvokedCallback
+        if (cb != null) {
+          findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(cb)
+          backCallback = null
+        }
+      }
+      super.onDetachedFromWindow()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
       if (event.keyCode == KeyEvent.KEYCODE_BACK) {
         if (event.action == KeyEvent.ACTION_UP) {

@@ -37,7 +37,7 @@ const ENDPOINT_PRESETS: Array<{
     label: 'Google Gemini',
     provider: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
   },
   {
     label: 'OpenAI',
@@ -61,7 +61,7 @@ const ENDPOINT_PRESETS: Array<{
     label: 'Groq',
     provider: 'openai_compatible',
     baseUrl: 'https://api.groq.com/openai/v1',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-120b',
   },
   {
     label: 'Custom OpenAI URL',
@@ -80,7 +80,7 @@ export function AiSettingsModal({
   const [baseUrl, setBaseUrl] = useState(
     'https://generativelanguage.googleapis.com/v1beta'
   );
-  const [model, setModel] = useState('gemini-2.5-flash');
+  const [model, setModel] = useState('gemini-3.5-flash-lite');
   const [apiKey, setApiKey] = useState('');
   const [hasExistingKey, setHasExistingKey] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
@@ -169,7 +169,8 @@ export function AiSettingsModal({
     );
     setSetting(
       'ai_model',
-      model.trim() || (provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini')
+      model.trim() ||
+        (provider === 'gemini' ? 'gemini-3.5-flash-lite' : 'gpt-4o-mini')
     );
     await saveStoredApiKey(apiKey);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -313,7 +314,7 @@ export function AiSettingsModal({
               onChangeText={setModel}
               autoCapitalize="none"
               autoCorrect={false}
-              placeholder="e.g. gemini-2.5-flash or llama-3.3-70b-instruct"
+              placeholder="e.g. gemini-3.5-flash-lite or openai/gpt-oss-120b"
               placeholderTextColor={M3_COLORS.outline}
               style={styles.input}
             />

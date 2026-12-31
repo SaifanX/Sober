@@ -35,6 +35,7 @@ export interface GuardianSettings {
   unlockSentence: string;
   focusEndEpochMs: number;
   focusLabel: string;
+  dailyUnlockCap: number;
   blockedShortPlatforms: ShortPlatformKey[];
   dailyLimits: Record<string, number>;
   schedules: FocusScheduleRule[];
@@ -61,7 +62,6 @@ const DEFAULT_URLS: string[] = [
   'instagram.com/reels',
   'instagram.com/explore',
   'youtube.com/shorts',
-  'm.youtube.com/shorts',
 ];
 
 const DEFAULT_SHORT_PLATFORMS: ShortPlatformKey[] = [
@@ -84,7 +84,7 @@ const DEFAULT_SCHEDULES: FocusScheduleRule[] = [
     label: 'Morning Deep Work',
     startMinutes: 9 * 60,
     endMinutes: 12 * 60,
-    daysMask: 62, // Mon-Fri
+    daysMask: 62,
     enabled: false,
   },
 ];
@@ -98,6 +98,20 @@ function getDb(): SQLite.SQLiteDatabase {
     dbInstance = SQLite.openDatabaseSync('sober.db');
   }
   return dbInstance;
+}
+
+export function normalizePhrase(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  return collapsed || DEFAULT_UNLOCK_SENTENCE;
+}
+
+export function normalizeUrlPattern(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^(www\.|m\.|mobile\.)/, '')
+    .replace(/\/+$/, '');
 }
 
 export function initDatabase(): void {
@@ -147,6 +161,7 @@ export function initDatabase(): void {
         ['unlock_sentence', DEFAULT_UNLOCK_SENTENCE],
         ['focus_end_epoch_ms', '0'],
         ['focus_label', 'Deep Focus'],
+        ['daily_unlock_cap', '0'],
         ['blocked_short_platforms', JSON.stringify(DEFAULT_SHORT_PLATFORMS)],
         ['daily_limits_map', '{}'],
         ['focus_schedules', JSON.stringify(DEFAULT_SCHEDULES)],
@@ -154,7 +169,7 @@ export function initDatabase(): void {
         ['ai_daily_mirror', 'null'],
         ['ai_provider', 'gemini'],
         ['ai_base_url', 'https://generativelanguage.googleapis.com/v1beta'],
-        ['ai_model', 'gemini-2.5-flash'],
+        ['ai_model', 'gemini-3.5-flash-lite'],
         ['onboarding_seen', '0'],
         ['seeded_v1', '1'],
       ];
@@ -168,15 +183,6 @@ export function initDatabase(): void {
   }
 
   initialized = true;
-}
-
-export function normalizeUrlPattern(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/^www\./, '')
-    .replace(/\/+$/, '');
 }
 
 function getSettingMap(): Record<string, string> {
@@ -242,13 +248,22 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
       ? 'https://generativelanguage.googleapis.com/v1beta'
       : 'https://api.openai.com/v1';
 
+  const storedModel = settingsMap.ai_model?.trim();
+  const resolvedModel =
+    !storedModel || storedModel === 'gemini-2.5-flash'
+      ? 'gemini-3.5-flash-lite'
+      : storedModel;
+
   const settings: GuardianSettings = {
     blockUnmappedBrowsers: settingsMap.block_unmapped_browsers !== '0',
     strictMode: settingsMap.strict_mode === '1',
     frictionMode,
-    unlockSentence: settingsMap.unlock_sentence?.trim() || DEFAULT_UNLOCK_SENTENCE,
+    unlockSentence: normalizePhrase(
+      settingsMap.unlock_sentence || DEFAULT_UNLOCK_SENTENCE
+    ),
     focusEndEpochMs: Number(settingsMap.focus_end_epoch_ms || '0') || 0,
     focusLabel: settingsMap.focus_label?.trim() || 'Deep Focus',
+    dailyUnlockCap: Math.max(0, Number(settingsMap.daily_unlock_cap || '0') || 0),
     blockedShortPlatforms: parseJsonSafe<ShortPlatformKey[]>(
       settingsMap.blocked_short_platforms,
       DEFAULT_SHORT_PLATFORMS
@@ -268,7 +283,7 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
     ),
     aiProvider,
     aiBaseUrl: settingsMap.ai_base_url?.trim() || defaultBaseUrl,
-    aiModel: settingsMap.ai_model?.trim() || 'gemini-2.5-flash',
+    aiModel: resolvedModel,
     onboardingSeen: settingsMap.onboarding_seen === '1',
   };
 
@@ -290,9 +305,16 @@ export function getGuardianSnapshot(): GuardianStateSnapshot {
 
 export function setSetting(key: string, value: string): void {
   initDatabase();
+  const normalizedVal =
+    key === 'unlock_sentence' ? normalizePhrase(value) : value;
+
+  if (key !== 'focus_end_epoch_ms') {
+    pullQuickTileFocusState();
+  }
+
   getDb().runSync(
     'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    [key, value]
+    [key, normalizedVal]
   );
   invalidateSnapshotCache();
   syncDatabaseToNative();
@@ -332,6 +354,7 @@ export function upsertBlockedPackage(
   enabled: boolean
 ): void {
   initDatabase();
+  pullQuickTileFocusState();
   getDb().runSync(
     `INSERT INTO blocked_packages (package_name, label, enabled)
      VALUES (?, ?, ?)
@@ -346,6 +369,7 @@ export function upsertBlockedUrl(rawPattern: string, enabled = true): boolean {
   const pattern = normalizeUrlPattern(rawPattern);
   if (!pattern) return false;
   initDatabase();
+  pullQuickTileFocusState();
   getDb().runSync(
     `INSERT INTO blocked_urls (pattern, enabled)
      VALUES (?, ?)
@@ -359,6 +383,7 @@ export function upsertBlockedUrl(rawPattern: string, enabled = true): boolean {
 
 export function removeBlockedUrl(pattern: string): void {
   initDatabase();
+  pullQuickTileFocusState();
   getDb().runSync('DELETE FROM blocked_urls WHERE pattern = ?', [pattern]);
   invalidateSnapshotCache();
   syncDatabaseToNative();
@@ -371,10 +396,11 @@ export function rotateSentenceFromPool(): string | null {
   const [nextSentence, ...rest] = pool;
   const rotated = [...rest, nextSentence];
   const db = getDb();
+  pullQuickTileFocusState();
   db.withTransactionSync(() => {
     db.runSync(
       'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-      ['unlock_sentence', nextSentence]
+      ['unlock_sentence', normalizePhrase(nextSentence)]
     );
     db.runSync(
       'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
@@ -384,6 +410,104 @@ export function rotateSentenceFromPool(): string | null {
   invalidateSnapshotCache();
   syncDatabaseToNative();
   return nextSentence;
+}
+
+export function exportRulesBackupJson(): string {
+  const snap = getGuardianSnapshot();
+  return JSON.stringify(
+    {
+      version: 1,
+      packages: snap.packages,
+      urls: snap.urls,
+      frictionMode: snap.settings.frictionMode,
+      unlockSentence: snap.settings.unlockSentence,
+      dailyUnlockCap: snap.settings.dailyUnlockCap,
+      blockUnmappedBrowsers: snap.settings.blockUnmappedBrowsers,
+      blockedShortPlatforms: snap.settings.blockedShortPlatforms,
+      dailyLimits: snap.settings.dailyLimits,
+      schedules: snap.settings.schedules,
+    },
+    null,
+    2
+  );
+}
+
+export function importRulesBackupJson(rawJson: string): void {
+  const parsed = JSON.parse(rawJson) as {
+    packages?: BlockedPackageRule[];
+    urls?: BlockedUrlRule[];
+    frictionMode?: FrictionMode;
+    unlockSentence?: string;
+    dailyUnlockCap?: number;
+    blockUnmappedBrowsers?: boolean;
+    blockedShortPlatforms?: ShortPlatformKey[];
+    dailyLimits?: Record<string, number>;
+    schedules?: FocusScheduleRule[];
+  };
+  initDatabase();
+  const db = getDb();
+  pullQuickTileFocusState();
+
+  db.withTransactionSync(() => {
+    if (Array.isArray(parsed.packages)) {
+      db.runSync('DELETE FROM blocked_packages');
+      for (const p of parsed.packages) {
+        if (typeof p?.packageName === 'string' && p.packageName.trim()) {
+          db.runSync(
+            'INSERT OR REPLACE INTO blocked_packages (package_name, label, enabled) VALUES (?, ?, ?)',
+            [p.packageName.trim(), (p.label || p.packageName).trim(), p.enabled ? 1 : 0]
+          );
+        }
+      }
+    }
+    if (Array.isArray(parsed.urls)) {
+      db.runSync('DELETE FROM blocked_urls');
+      for (const u of parsed.urls) {
+        const clean = typeof u?.pattern === 'string' ? normalizeUrlPattern(u.pattern) : '';
+        if (clean) {
+          db.runSync(
+            'INSERT OR REPLACE INTO blocked_urls (pattern, enabled) VALUES (?, ?)',
+            [clean, u.enabled ? 1 : 0]
+          );
+        }
+      }
+    }
+    const updates: Array<[string, string]> = [];
+    if (parsed.frictionMode) updates.push(['friction_mode', parsed.frictionMode]);
+    if (typeof parsed.unlockSentence === 'string') {
+      updates.push(['unlock_sentence', normalizePhrase(parsed.unlockSentence)]);
+    }
+    if (typeof parsed.dailyUnlockCap === 'number') {
+      updates.push(['daily_unlock_cap', String(Math.max(0, parsed.dailyUnlockCap))]);
+    }
+    if (typeof parsed.blockUnmappedBrowsers === 'boolean') {
+      updates.push([
+        'block_unmapped_browsers',
+        parsed.blockUnmappedBrowsers ? '1' : '0',
+      ]);
+    }
+    if (Array.isArray(parsed.blockedShortPlatforms)) {
+      updates.push([
+        'blocked_short_platforms',
+        JSON.stringify(parsed.blockedShortPlatforms),
+      ]);
+    }
+    if (parsed.dailyLimits && typeof parsed.dailyLimits === 'object') {
+      updates.push(['daily_limits_map', JSON.stringify(parsed.dailyLimits)]);
+    }
+    if (Array.isArray(parsed.schedules)) {
+      updates.push(['focus_schedules', JSON.stringify(parsed.schedules)]);
+    }
+    for (const [k, v] of updates) {
+      db.runSync(
+        'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        [k, v]
+      );
+    }
+  });
+
+  invalidateSnapshotCache();
+  syncDatabaseToNative();
 }
 
 export function pullQuickTileFocusState(): void {
@@ -414,11 +538,13 @@ export function syncDatabaseToNative(): GuardianStateSnapshot {
     snapshot.settings.blockedShortPlatforms,
     JSON.stringify(snapshot.settings.dailyLimits),
     JSON.stringify(snapshot.settings.schedules),
+    JSON.stringify(snapshot.settings.aiSentencePool),
     snapshot.settings.blockUnmappedBrowsers,
     snapshot.settings.strictMode,
     snapshot.settings.frictionMode,
     snapshot.settings.unlockSentence,
-    snapshot.settings.focusEndEpochMs
+    snapshot.settings.focusEndEpochMs,
+    snapshot.settings.dailyUnlockCap
   );
 
   return snapshot;

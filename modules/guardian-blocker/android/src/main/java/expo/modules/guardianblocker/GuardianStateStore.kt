@@ -30,12 +30,14 @@ object GuardianStateStore {
   private const val KEY_STRICT_MODE = "strict_mode"
   private const val KEY_FRICTION_MODE = "friction_mode"
   private const val KEY_UNLOCK_SENTENCE = "unlock_sentence"
+  private const val KEY_SENTENCE_POOL = "ai_sentence_pool"
   private const val KEY_FOCUS_END_EPOCH_MS = "focus_end_epoch_ms"
   private const val KEY_INTERCEPT_COUNT = "intercept_count"
   private const val KEY_INTERCEPT_DATE = "intercept_date"
   private const val KEY_INTERCEPT_EVENTS = "intercept_events"
-  private const val KEY_BORROWED_MINUTES = "borrowed_minutes_today"
-  private const val KEY_BORROWED_DATE = "borrowed_date"
+  private const val KEY_BORROWED_MINUTES = "borrowed_minutes_total"
+  private const val KEY_UNLOCKS_TODAY = "unlocks_today"
+  private const val KEY_DAILY_UNLOCK_CAP = "daily_unlock_cap"
 
   const val MODE_FRICTION = "friction"
   const val MODE_HOLD_10S = "hold_10s"
@@ -44,7 +46,7 @@ object GuardianStateStore {
     "I am choosing my real priorities over autopilot scrolling right now"
 
   private const val GRACE_DURATION_MS = 5L * 60L * 1000L
-  private const val POST_HOME_GRACE_MS = 1_200L
+  private const val POST_HOME_GRACE_MS = 850L
   private const val OVERLAY_DISMISS_GUARD_MS = 900L
   private const val INTERCEPT_DEDUP_WINDOW_MS = 2_000L
   private const val MAX_DAILY_LOG_EVENTS = 120
@@ -91,11 +93,22 @@ object GuardianStateStore {
     private set
 
   @Volatile
+  var sentencePool: List<String> = emptyList()
+    private set
+
+  @Volatile
   var focusEndEpochMs: Long = 0L
     private set
 
   @Volatile
+  var dailyUnlockCap: Int = 0 // 0 = unlimited
+    private set
+
+  @Volatile
   private var postHomeGraceUntilMs: Long = 0L
+
+  @Volatile
+  private var postHomeGracePackage: String? = null
 
   @Volatile
   private var overlayDismissGuardUntilMs: Long = 0L
@@ -129,9 +142,12 @@ object GuardianStateStore {
     blockUnmappedBrowsers = sp.getBoolean(KEY_BLOCK_UNMAPPED_BROWSERS, false)
     strictMode = sp.getBoolean(KEY_STRICT_MODE, false)
     frictionMode = sp.getString(KEY_FRICTION_MODE, MODE_HOLD_10S) ?: MODE_HOLD_10S
-    unlockSentence = sp.getString(KEY_UNLOCK_SENTENCE, DEFAULT_UNLOCK_SENTENCE)
-      ?.takeIf { it.isNotBlank() } ?: DEFAULT_UNLOCK_SENTENCE
+    unlockSentence = normalizePhrase(
+      sp.getString(KEY_UNLOCK_SENTENCE, DEFAULT_UNLOCK_SENTENCE) ?: DEFAULT_UNLOCK_SENTENCE
+    )
+    sentencePool = parseRawStringList(sp.getString(KEY_SENTENCE_POOL, "[]"))
     focusEndEpochMs = sp.getLong(KEY_FOCUS_END_EPOCH_MS, 0L)
+    dailyUnlockCap = sp.getInt(KEY_DAILY_UNLOCK_CAP, 0)
 
     ensureCurrentDayLocked(sp)
     initialized = true
@@ -144,11 +160,13 @@ object GuardianStateStore {
     shortPlatforms: List<String>,
     limitsJson: String,
     schedulesJson: String,
+    sentencePoolJson: String,
     blockUnmapped: Boolean,
     strict: Boolean,
     mode: String,
     sentence: String,
-    focusEndMs: Long
+    focusEndMs: Long,
+    unlockCap: Int
   ) {
     init(context)
     val pkgSet = packages.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
@@ -156,23 +174,27 @@ object GuardianStateStore {
     val shortsSet = shortPlatforms.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
     val parsedLimits = parseLimitsMap(limitsJson)
     val parsedSchedules = parseSchedules(schedulesJson)
+    val parsedPool = parseRawStringList(sentencePoolJson).map { normalizePhrase(it) }
     val sanitizedMode = when (mode) {
       MODE_HARD_LOCK -> MODE_HARD_LOCK
       MODE_FRICTION -> MODE_FRICTION
       else -> MODE_HOLD_10S
     }
-    val sanitizedSentence = sentence.trim().ifEmpty { DEFAULT_UNLOCK_SENTENCE }
+    val sanitizedSentence = normalizePhrase(sentence)
+    val sanitizedCap = unlockCap.coerceAtLeast(0)
 
     blockedPackages = pkgSet
     blockedUrls = urlList
     blockedShortPlatforms = shortsSet
     dailyLimitsMinutes = parsedLimits
     schedules = parsedSchedules
+    sentencePool = parsedPool
     blockUnmappedBrowsers = blockUnmapped
     strictMode = strict
     frictionMode = sanitizedMode
     unlockSentence = sanitizedSentence
     focusEndEpochMs = focusEndMs
+    dailyUnlockCap = sanitizedCap
 
     prefs?.edit()?.apply {
       putStringSet(KEY_BLOCKED_PACKAGES, pkgSet)
@@ -180,13 +202,20 @@ object GuardianStateStore {
       putStringSet(KEY_BLOCKED_SHORTS, shortsSet)
       putString(KEY_DAILY_LIMITS, limitsJson)
       putString(KEY_SCHEDULES, schedulesJson)
+      putString(KEY_SENTENCE_POOL, JSONArray(parsedPool).toString())
       putBoolean(KEY_BLOCK_UNMAPPED_BROWSERS, blockUnmapped)
       putBoolean(KEY_STRICT_MODE, strict)
       putString(KEY_FRICTION_MODE, sanitizedMode)
       putString(KEY_UNLOCK_SENTENCE, sanitizedSentence)
       putLong(KEY_FOCUS_END_EPOCH_MS, focusEndMs)
+      putInt(KEY_DAILY_UNLOCK_CAP, sanitizedCap)
       apply()
     }
+  }
+
+  fun normalizePhrase(raw: String): String {
+    val collapsed = raw.replace(Regex("\\s+"), " ").trim()
+    return collapsed.ifEmpty { DEFAULT_UNLOCK_SENTENCE }
   }
 
   fun isFocusSessionActive(nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -213,7 +242,6 @@ object GuardianStateStore {
           return rule.label
         }
       } else if (rule.startMinutes > rule.endMinutes) {
-        // Overnight schedule (e.g. 23:00 -> 07:00)
         if ((rule.daysMask and todayBit) != 0 && minuteOfDay >= rule.startMinutes) {
           return rule.label
         }
@@ -242,20 +270,33 @@ object GuardianStateStore {
       if (strictMode) return true
       0L
     } else {
-      val debtMs = getBorrowedMinutesToday(context).toLong() * 60_000L
-      now + (25L * 60_000L) + debtMs
+      // Consume Focus Debt immediately upon rolling it into the session so it can never double-charge
+      val debtMins = consumeBorrowedMinutes(context)
+      now + (25L * 60_000L) + (debtMins.toLong() * 60_000L)
     }
     focusEndEpochMs = nextEnd
     prefs?.edit()?.putLong(KEY_FOCUS_END_EPOCH_MS, nextEnd)?.apply()
     return nextEnd > now
   }
 
-  fun setPostHomeGrace() {
+  /**
+   * Scoped post-home grace: suppresses only the dismissed package while the launcher animation completes,
+   * so opening another blocked app immediately is never ignored.
+   */
+  fun setPostHomeGrace(dismissedPackage: String? = null) {
+    postHomeGracePackage = dismissedPackage
     postHomeGraceUntilMs = System.currentTimeMillis() + POST_HOME_GRACE_MS
   }
 
-  fun isInPostHomeGrace(nowMs: Long = System.currentTimeMillis()): Boolean {
-    return nowMs < postHomeGraceUntilMs
+  fun clearPostHomeGrace() {
+    postHomeGracePackage = null
+    postHomeGraceUntilMs = 0L
+  }
+
+  fun isInPostHomeGraceForPackage(pkg: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (nowMs >= postHomeGraceUntilMs) return false
+    val target = postHomeGracePackage ?: return true
+    return pkg == target
   }
 
   fun setOverlayDismissGuard() {
@@ -266,9 +307,45 @@ object GuardianStateStore {
     return nowMs < overlayDismissGuardUntilMs
   }
 
+  fun isUnlockCapReached(context: Context): Boolean {
+    if (dailyUnlockCap <= 0) return false
+    return getUnlocksToday(context) >= dailyUnlockCap
+  }
+
+  fun getUnlocksToday(context: Context): Int {
+    init(context)
+    synchronized(counterLock) {
+      val sp = prefs ?: return 0
+      ensureCurrentDayLocked(sp)
+      return sp.getInt(KEY_UNLOCKS_TODAY, 0)
+    }
+  }
+
   fun grantFiveMinuteGrace(context: Context, targetKey: String) {
     graceUntilByTarget[targetKey] = System.currentTimeMillis() + GRACE_DURATION_MS
     addBorrowedMinutes(context, 5)
+    incrementUnlocksToday(context)
+    rotateUnlockSentenceFromPool()
+  }
+
+  private fun incrementUnlocksToday(context: Context) {
+    init(context)
+    synchronized(counterLock) {
+      val sp = prefs ?: return
+      ensureCurrentDayLocked(sp)
+      val next = sp.getInt(KEY_UNLOCKS_TODAY, 0) + 1
+      sp.edit().putInt(KEY_UNLOCKS_TODAY, next).apply()
+    }
+  }
+
+  private fun rotateUnlockSentenceFromPool() {
+    val pool = sentencePool
+    if (pool.size < 2) return
+    val currentIdx = pool.indexOf(unlockSentence)
+    val nextIdx = if (currentIdx == -1) 0 else (currentIdx + 1) % pool.size
+    val nextSentence = pool[nextIdx]
+    unlockSentence = nextSentence
+    prefs?.edit()?.putString(KEY_UNLOCK_SENTENCE, nextSentence)?.apply()
   }
 
   fun clearAllGraceWindows(): Int {
@@ -290,27 +367,29 @@ object GuardianStateStore {
     init(context)
     synchronized(counterLock) {
       val sp = prefs ?: return 0
-      ensureCurrentDayLocked(sp)
       val next = sp.getInt(KEY_BORROWED_MINUTES, 0) + minutes
       sp.edit().putInt(KEY_BORROWED_MINUTES, next).apply()
       return next
     }
   }
 
-  fun getBorrowedMinutesToday(context: Context): Int {
+  fun getBorrowedMinutes(context: Context): Int {
     init(context)
     synchronized(counterLock) {
       val sp = prefs ?: return 0
-      ensureCurrentDayLocked(sp)
       return sp.getInt(KEY_BORROWED_MINUTES, 0)
     }
   }
 
-  fun clearBorrowedMinutesToday(context: Context) {
+  fun consumeBorrowedMinutes(context: Context): Int {
     init(context)
     synchronized(counterLock) {
-      val sp = prefs ?: return
-      sp.edit().putInt(KEY_BORROWED_MINUTES, 0).apply()
+      val sp = prefs ?: return 0
+      val debt = sp.getInt(KEY_BORROWED_MINUTES, 0)
+      if (debt > 0) {
+        sp.edit().putInt(KEY_BORROWED_MINUTES, 0).apply()
+      }
+      return debt
     }
   }
 
@@ -329,22 +408,32 @@ object GuardianStateStore {
       lastInterceptAtMs = now
 
       val nextCount = currentCount + 1
-      val eventsArr = try {
+      val existingArr = try {
         JSONArray(sp.getString(KEY_INTERCEPT_EVENTS, "[]") ?: "[]")
       } catch (_: Exception) {
         JSONArray()
       }
-      if (eventsArr.length() < MAX_DAILY_LOG_EVENTS) {
-        val obj = JSONObject().apply {
+
+      // Sliding window: keep the newest MAX_DAILY_LOG_EVENTS entries
+      val nextArr = JSONArray()
+      val startIdx = if (existingArr.length() >= MAX_DAILY_LOG_EVENTS) {
+        existingArr.length() - MAX_DAILY_LOG_EVENTS + 1
+      } else {
+        0
+      }
+      for (i in startIdx until existingArr.length()) {
+        nextArr.put(existingArr.get(i))
+      }
+      nextArr.put(
+        JSONObject().apply {
           put("ts", now)
           put("target", target)
         }
-        eventsArr.put(obj)
-      }
+      )
 
       sp.edit()
         .putInt(KEY_INTERCEPT_COUNT, nextCount)
-        .putString(KEY_INTERCEPT_EVENTS, eventsArr.toString())
+        .putString(KEY_INTERCEPT_EVENTS, nextArr.toString())
         .apply()
       return nextCount
     }
@@ -388,17 +477,12 @@ object GuardianStateStore {
     val todayKey = currentDateKey()
     val storedKey = sp.getString(KEY_INTERCEPT_DATE, null)
     if (storedKey != todayKey) {
+      // Reset daily intercept log & unlock counter at midnight, while preserving unpaid Focus Debt!
       sp.edit()
         .putString(KEY_INTERCEPT_DATE, todayKey)
         .putInt(KEY_INTERCEPT_COUNT, 0)
         .putString(KEY_INTERCEPT_EVENTS, "[]")
-        .apply()
-    }
-    val storedBorrowedKey = sp.getString(KEY_BORROWED_DATE, null)
-    if (storedBorrowedKey != todayKey) {
-      sp.edit()
-        .putString(KEY_BORROWED_DATE, todayKey)
-        .putInt(KEY_BORROWED_MINUTES, 0)
+        .putInt(KEY_UNLOCKS_TODAY, 0)
         .apply()
     }
   }
@@ -407,16 +491,21 @@ object GuardianStateStore {
     return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
   }
 
-  private fun parseStringList(json: String?): List<String> {
+  private fun parseRawStringList(json: String?): List<String> {
     if (json.isNullOrBlank()) return emptyList()
     return try {
       val arr = JSONArray(json)
-      List(arr.length()) { idx -> arr.optString(idx, "") }
-        .map { normalizeUrlRule(it) }
+      List(arr.length()) { idx -> arr.optString(idx, "").trim() }
         .filter { it.isNotEmpty() }
     } catch (_: Exception) {
       emptyList()
     }
+  }
+
+  private fun parseStringList(json: String?): List<String> {
+    return parseRawStringList(json)
+      .map { normalizeUrlRule(it) }
+      .filter { it.isNotEmpty() }
   }
 
   private fun parseLimitsMap(json: String?): Map<String, Int> {
@@ -465,9 +554,7 @@ object GuardianStateStore {
   fun normalizeUrlRule(raw: String): String {
     var s = raw.trim().lowercase(Locale.US)
     s = s.removePrefix("https://").removePrefix("http://")
-    if (s.startsWith("www.")) {
-      s = s.removePrefix("www.")
-    }
+    s = s.removePrefix("www.").removePrefix("m.").removePrefix("mobile.")
     return s.trimEnd('/')
   }
 }
