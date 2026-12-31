@@ -365,6 +365,77 @@ export function upsertBlockedPackage(
   syncDatabaseToNative();
 }
 
+export function bulkSetBlockedPackages(
+  apps: Array<{ packageName: string; label: string }>,
+  enabled: boolean
+): void {
+  if (apps.length === 0) return;
+  initDatabase();
+  pullQuickTileFocusState();
+  const db = getDb();
+  db.withTransactionSync(() => {
+    for (const app of apps) {
+      db.runSync(
+        `INSERT INTO blocked_packages (package_name, label, enabled)
+         VALUES (?, ?, ?)
+         ON CONFLICT(package_name) DO UPDATE SET label = excluded.label, enabled = excluded.enabled`,
+        [app.packageName.trim(), app.label.trim() || app.packageName.trim(), enabled ? 1 : 0]
+      );
+    }
+  });
+  invalidateSnapshotCache();
+  syncDatabaseToNative();
+}
+
+export function applySocialShieldPreset(
+  mode: 'surgical' | 'full_lock'
+): void {
+  initDatabase();
+  pullQuickTileFocusState();
+  const db = getDb();
+  const fullBlockEnabled = mode === 'full_lock' ? 1 : 0;
+
+  db.withTransactionSync(() => {
+    db.runSync(
+      `INSERT INTO blocked_packages (package_name, label, enabled)
+       VALUES (?, ?, ?)
+       ON CONFLICT(package_name) DO UPDATE SET label = excluded.label, enabled = excluded.enabled`,
+      ['com.instagram.android', 'Instagram', fullBlockEnabled]
+    );
+    db.runSync(
+      `INSERT INTO blocked_packages (package_name, label, enabled)
+       VALUES (?, ?, ?)
+       ON CONFLICT(package_name) DO UPDATE SET label = excluded.label, enabled = excluded.enabled`,
+      ['com.google.android.youtube', 'YouTube', fullBlockEnabled]
+    );
+
+    if (mode === 'surgical') {
+      const snap = getGuardianSnapshot();
+      const mergedShorts = Array.from(
+        new Set<ShortPlatformKey>([
+          ...snap.settings.blockedShortPlatforms,
+          'ig_reels',
+          'ig_explore',
+          'yt_shorts',
+        ])
+      );
+      db.runSync(
+        'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        ['blocked_short_platforms', JSON.stringify(mergedShorts)]
+      );
+      for (const pattern of DEFAULT_URLS) {
+        db.runSync(
+          'INSERT INTO blocked_urls (pattern, enabled) VALUES (?, 1) ON CONFLICT(pattern) DO UPDATE SET enabled = 1',
+          [pattern]
+        );
+      }
+    }
+  });
+
+  invalidateSnapshotCache();
+  syncDatabaseToNative();
+}
+
 export function upsertBlockedUrl(rawPattern: string, enabled = true): boolean {
   const pattern = normalizeUrlPattern(rawPattern);
   if (!pattern) return false;

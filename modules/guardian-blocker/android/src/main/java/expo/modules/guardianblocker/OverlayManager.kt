@@ -183,7 +183,6 @@ class OverlayManager(
     activeTabShields.clear()
   }
 
-  @SuppressLint("ClickableViewAccessibility")
   fun show(
     targetKey: String,
     sourcePackage: String,
@@ -191,13 +190,48 @@ class OverlayManager(
     forceHardLock: Boolean,
     interceptCount: Int
   ) {
+    showInternal(
+      targetKey = targetKey,
+      sourcePackage = sourcePackage,
+      displayTarget = displayTarget,
+      forceHardLock = forceHardLock,
+      interceptCount = interceptCount,
+      isPreview = false,
+      modeOverride = null
+    )
+  }
+
+  fun showPreview(modeOverride: String? = null) {
+    showInternal(
+      targetKey = "__preview__",
+      sourcePackage = context.packageName,
+      displayTarget = "Lock Screen Preview",
+      forceHardLock = false,
+      interceptCount = GuardianStateStore.getInterceptCountToday(context),
+      isPreview = true,
+      modeOverride = modeOverride
+    )
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
+  private fun showInternal(
+    targetKey: String,
+    sourcePackage: String,
+    displayTarget: String,
+    forceHardLock: Boolean,
+    interceptCount: Int,
+    isPreview: Boolean,
+    modeOverride: String?
+  ) {
     if (isShowingOrPending && activeTargetKey == targetKey) {
       return
     }
     isShowingOrPending = true
     activeTargetKey = targetKey
     activeSourcePackage = sourcePackage
-    GuardianStateStore.setOverlayDismissGuard()
+    if (!isPreview) {
+      GuardianStateStore.setOverlayDismissGuard()
+    }
 
     mainHandler.post {
       if (!isShowingOrPending || activeTargetKey != targetKey) {
@@ -206,24 +240,35 @@ class OverlayManager(
 
       if (!Settings.canDrawOverlays(context)) {
         resetState()
-        onReturnHomeRequested()
+        if (isPreview) {
+          showToast("Allow Display Over Other Apps to preview")
+        } else {
+          onReturnHomeRequested()
+        }
         return@post
       }
 
       detachViewOnly()
 
-      val capReached = GuardianStateStore.isUnlockCapReached(context)
+      val capReached = !isPreview && GuardianStateStore.isUnlockCapReached(context)
       val effectiveMode = when {
+        !modeOverride.isNullOrBlank() -> modeOverride
         forceHardLock || capReached -> GuardianStateStore.MODE_HARD_LOCK
         else -> GuardianStateStore.frictionMode
       }
       val hardLock = effectiveMode == GuardianStateStore.MODE_HARD_LOCK
       val holdMode = effectiveMode == GuardianStateStore.MODE_HOLD_10S
 
-      val wrapper = InterceptFrameLayout(context) { true }
+      val wrapper = InterceptFrameLayout(context) {
+        if (isPreview) {
+          dismissImmediate()
+        }
+        true
+      }
       val contentView =
         LayoutInflater.from(context).inflate(R.layout.layout_overlay, wrapper, true)
 
+      val tvBrandHeader = contentView.findViewById<TextView>(R.id.tvBrandHeader)
       val tvInterceptCount = contentView.findViewById<TextView>(R.id.tvInterceptCount)
       val tvBlockedTarget = contentView.findViewById<TextView>(R.id.tvBlockedTarget)
       val tvModeSubtitle = contentView.findViewById<TextView>(R.id.tvModeSubtitle)
@@ -239,33 +284,49 @@ class OverlayManager(
       val tvHardLockNotice = contentView.findViewById<TextView>(R.id.tvHardLockNotice)
       val btnReturnHome = contentView.findViewById<Button>(R.id.btnReturnHome)
 
-      tvInterceptCount.text =
-        if (interceptCount == 1) "1 intercept today" else "$interceptCount intercepts today"
+      tvBrandHeader.text = when {
+        isPreview -> "Sober Preview"
+        forceHardLock -> "Strict Lock"
+        else -> "Sober Shield"
+      }
+      tvInterceptCount.text = if (isPreview) {
+        "No apps blocked"
+      } else if (interceptCount == 1) {
+        "1 intercept today"
+      } else {
+        "$interceptCount intercepts today"
+      }
       tvBlockedTarget.text = displayTarget
+      btnReturnHome.text = if (isPreview) "Close Preview" else "Return to Home"
 
       btnReturnHome.setOnClickListener {
-        GuardianStateStore.setPostHomeGrace(sourcePackage)
-        dismissImmediate()
-        onReturnHomeRequested()
+        if (isPreview) {
+          dismissImmediate()
+        } else {
+          GuardianStateStore.setPostHomeGrace(sourcePackage)
+          dismissImmediate()
+          onReturnHomeRequested()
+        }
       }
 
       val debt = GuardianStateStore.getBorrowedMinutes(context)
       when {
         hardLock -> {
-          tvModeSubtitle.text = if (capReached && !forceHardLock) {
-            "Daily unlock limit (${GuardianStateStore.dailyUnlockCap}) reached for today."
-          } else {
-            "Hard Lock is active. Return to your home screen."
+          tvModeSubtitle.text = when {
+            isPreview -> "Previewing Hard Lock — users only see Return to Home."
+            capReached && !forceHardLock ->
+              "Daily unlock limit (${GuardianStateStore.dailyUnlockCap}) reached for today."
+            else -> "Hard Lock is active. Return to your home screen."
           }
           llFrictionSection.visibility = View.GONE
           llHoldSection.visibility = View.GONE
           tvHardLockNotice.visibility = View.VISIBLE
         }
         holdMode -> {
-          tvModeSubtitle.text = if (debt > 0) {
-            "Hold for 10s to borrow 5m (+${debt}m focus debt · locks on screen-off)."
-          } else {
-            "Hold for 10s to borrow a 5m pass (locks again on screen-off)."
+          tvModeSubtitle.text = when {
+            isPreview -> "Previewing 10s Hold — press and hold to test the feel."
+            debt > 0 -> "Hold for 10s to borrow 5m (+${debt}m focus debt · locks on screen-off)."
+            else -> "Hold for 10s to borrow a 5m pass (locks again on screen-off)."
           }
           llFrictionSection.visibility = View.GONE
           tvHardLockNotice.visibility = View.GONE
@@ -276,15 +337,16 @@ class OverlayManager(
             button = btnHoldUnlock,
             progressBar = pbHoldProgress,
             statusText = tvHoldStatus,
-            targetKey = targetKey
+            targetKey = targetKey,
+            isPreview = isPreview
           )
         }
         else -> {
           val targetSentence = GuardianStateStore.unlockSentence
-          tvModeSubtitle.text = if (debt > 0) {
-            "Unlocking borrows 5m onto your ${debt}m focus debt (locks on screen-off)."
-          } else {
-            "Unlocking borrows 5m onto your next Focus Session (locks again on screen-off)."
+          tvModeSubtitle.text = when {
+            isPreview -> "Previewing Type Phrase — 5s breath pause then exact typing."
+            debt > 0 -> "Unlocking borrows 5m onto your ${debt}m focus debt (locks on screen-off)."
+            else -> "Unlocking borrows 5m onto your next Focus Session (locks again on screen-off)."
           }
           llHoldSection.visibility = View.GONE
           tvHardLockNotice.visibility = View.GONE
@@ -298,7 +360,8 @@ class OverlayManager(
             editText = etFrictionInput,
             statusText = tvTypoStatus,
             targetSentence = targetSentence,
-            targetKey = targetKey
+            targetKey = targetKey,
+            isPreview = isPreview
           )
           startMindfulTypingPause(etFrictionInput, tvFrictionPrompt)
         }
@@ -417,7 +480,8 @@ class OverlayManager(
     button: Button,
     progressBar: ProgressBar,
     statusText: TextView,
-    targetKey: String
+    targetKey: String,
+    isPreview: Boolean
   ) {
     var elapsedMs = 0L
     val totalMs = 10_000L
@@ -443,8 +507,13 @@ class OverlayManager(
 
               if (elapsedMs >= totalMs) {
                 stopHoldTimer()
-                GuardianStateStore.grantFiveMinuteGrace(context, targetKey)
-                dismissImmediate()
+                if (isPreview) {
+                  dismissImmediate()
+                  showToast("Preview complete — no time borrowed")
+                } else {
+                  GuardianStateStore.grantFiveMinuteGrace(context, targetKey)
+                  dismissImmediate()
+                }
               } else {
                 mainHandler.postDelayed(this, stepMs)
               }
@@ -497,7 +566,8 @@ class OverlayManager(
     editText: EditText,
     statusText: TextView,
     targetSentence: String,
-    targetKey: String
+    targetKey: String,
+    isPreview: Boolean
   ) {
     var previousValidText = ""
     editText.addTextChangedListener(object : TextWatcher {
@@ -540,8 +610,13 @@ class OverlayManager(
         statusText.setTextColor(0xFFA8C7FA.toInt())
 
         if (typed == targetSentence) {
-          GuardianStateStore.grantFiveMinuteGrace(context, targetKey)
-          dismissImmediate()
+          if (isPreview) {
+            dismissImmediate()
+            showToast("Preview complete — no time borrowed")
+          } else {
+            GuardianStateStore.grantFiveMinuteGrace(context, targetKey)
+            dismissImmediate()
+          }
         }
       }
     })

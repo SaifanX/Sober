@@ -211,6 +211,7 @@ object GuardianStateStore {
       putInt(KEY_DAILY_UNLOCK_CAP, sanitizedCap)
       apply()
     }
+    FocusNotificationManager.sync(context)
   }
 
   fun normalizePhrase(raw: String): String {
@@ -276,6 +277,7 @@ object GuardianStateStore {
     }
     focusEndEpochMs = nextEnd
     prefs?.edit()?.putLong(KEY_FOCUS_END_EPOCH_MS, nextEnd)?.apply()
+    FocusNotificationManager.sync(context, now)
     return nextEnd > now
   }
 

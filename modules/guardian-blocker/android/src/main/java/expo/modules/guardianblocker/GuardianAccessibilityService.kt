@@ -54,6 +54,7 @@ class GuardianAccessibilityService : AccessibilityService() {
   private var pendingInspectPackage: String? = null
 
   private var lastActivePackage: String? = null
+  private var lastNotifSyncMs: Long = 0L
   private var receiversRegistered = false
 
   private val screenOffReceiver = object : BroadcastReceiver() {
@@ -105,6 +106,7 @@ class GuardianAccessibilityService : AccessibilityService() {
     overlayManager = OverlayManager(applicationContext) {
       performGlobalAction(GLOBAL_ACTION_HOME)
     }
+    FocusNotificationManager.sync(applicationContext)
     registerDynamicReceivers()
     inspectExecutor.submit { refreshSystemPackagesIfNeeded(force = true) }
   }
@@ -118,6 +120,10 @@ class GuardianAccessibilityService : AccessibilityService() {
 
     if (now - lastSystemCacheRefreshMs >= CACHE_REFRESH_INTERVAL_MS) {
       inspectExecutor.submit { refreshSystemPackagesIfNeeded(force = false) }
+    }
+    if (now - lastNotifSyncMs >= 15_000L) {
+      lastNotifSyncMs = now
+      FocusNotificationManager.sync(applicationContext, now)
     }
 
     val manager = overlayManager

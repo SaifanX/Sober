@@ -26,6 +26,7 @@ const REQUIRED_PERMISSIONS = [
     name: 'android.permission.QUERY_ALL_PACKAGES',
     toolsIgnore: 'QueryAllPackagesPermission',
   },
+  { name: 'android.permission.POST_NOTIFICATIONS' },
 ];
 
 const ACCESSIBILITY_SERVICE_CONFIG_XML = `<?xml version="1.0" encoding="utf-8"?>

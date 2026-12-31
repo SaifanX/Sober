@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -14,13 +14,17 @@ import { MaterialIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { FocusScheduleRule } from '../../modules/guardian-blocker';
 import { TactileButton } from '../components/TactileButton';
-import {
-  getGuardianSnapshot,
-  saveSchedules,
-} from '../db/database';
+import { TimePickerModal } from '../components/TimePickerModal';
+import { getGuardianSnapshot, saveSchedules } from '../db/database';
 import { M3_COLORS, M3_SHAPE } from '../theme/tokens';
 
 const DAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+const SCHEDULE_TEMPLATES = [
+  { label: 'Sleep', start: 23 * 60, end: 7 * 60, daysMask: 127 },
+  { label: 'Morning Work', start: 9 * 60, end: 12 * 60, daysMask: 62 },
+  { label: 'Evening Study', start: 18 * 60, end: 21 * 60, daysMask: 127 },
+];
 
 function formatMinutes(totalMins: number): string {
   const h = Math.floor(totalMins / 60) % 24;
@@ -30,20 +34,11 @@ function formatMinutes(totalMins: number): string {
   return `${h12}:${String(m).padStart(2, '0')} ${period}`;
 }
 
-function parseTimeToMinutes(hhmm: string): number | null {
-  const match = hhmm.trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!match) return null;
-  const h = Number(match[1]);
-  const m = Number(match[2]);
-  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
-  return h * 60 + m;
-}
-
 function isRuleActiveNow(rule: FocusScheduleRule): boolean {
   if (!rule.enabled) return false;
   const now = new Date();
   const minNow = now.getHours() * 60 + now.getMinutes();
-  const dayIdx = now.getDay(); // 0=Sun..6=Sat matches Calendar.DAY_OF_WEEK - 1
+  const dayIdx = now.getDay();
   const todayBit = 1 << dayIdx;
   const yestBit = 1 << ((dayIdx + 6) % 7);
 
@@ -63,15 +58,55 @@ function isRuleActiveNow(rule: FocusScheduleRule): boolean {
   return false;
 }
 
+interface TimelineSegment {
+  leftPct: number;
+  widthPct: number;
+}
+
+function computeTodaySegments(rules: FocusScheduleRule[]): TimelineSegment[] {
+  const now = new Date();
+  const dayIdx = now.getDay();
+  const todayBit = 1 << dayIdx;
+  const yestBit = 1 << ((dayIdx + 6) % 7);
+  const segs: TimelineSegment[] = [];
+
+  for (const r of rules) {
+    if (!r.enabled) continue;
+    if (r.startMinutes < r.endMinutes) {
+      if ((r.daysMask & todayBit) !== 0) {
+        segs.push({
+          leftPct: (r.startMinutes / 1440) * 100,
+          widthPct: ((r.endMinutes - r.startMinutes) / 1440) * 100,
+        });
+      }
+    } else if (r.startMinutes > r.endMinutes) {
+      if ((r.daysMask & yestBit) !== 0) {
+        segs.push({
+          leftPct: 0,
+          widthPct: (r.endMinutes / 1440) * 100,
+        });
+      }
+      if ((r.daysMask & todayBit) !== 0) {
+        segs.push({
+          leftPct: (r.startMinutes / 1440) * 100,
+          widthPct: ((1440 - r.startMinutes) / 1440) * 100,
+        });
+      }
+    }
+  }
+  return segs;
+}
+
 export function SchedulesScreen() {
   const [schedules, setSchedules] = useState<FocusScheduleRule[]>(
     () => getGuardianSnapshot().settings.schedules
   );
   const [showAddForm, setShowAddForm] = useState(false);
   const [newLabel, setNewLabel] = useState('');
-  const [newStart, setNewStart] = useState('22:30');
-  const [newEnd, setNewEnd] = useState('06:30');
+  const [startMinutes, setStartMinutes] = useState(22 * 60 + 30);
+  const [endMinutes, setEndMinutes] = useState(6 * 60 + 30);
   const [newDaysMask, setNewDaysMask] = useState(127);
+  const [pickerTarget, setPickerTarget] = useState<'start' | 'end' | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   const reload = useCallback(() => {
@@ -84,10 +119,18 @@ export function SchedulesScreen() {
     }, [reload])
   );
 
+  const nowPct = useMemo(() => {
+    const now = new Date();
+    return ((now.getHours() * 60 + now.getMinutes()) / 1440) * 100;
+  }, [schedules]);
+
+  const todaySegments = useMemo(
+    () => computeTodaySegments(schedules),
+    [schedules]
+  );
+
   const toggleSchedule = (id: string, enabled: boolean) => {
-    const next = schedules.map((s) =>
-      s.id === id ? { ...s, enabled } : s
-    );
+    const next = schedules.map((s) => (s.id === id ? { ...s, enabled } : s));
     saveSchedules(next);
     setSchedules(next);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -97,7 +140,8 @@ export function SchedulesScreen() {
     const bit = 1 << dayIdx;
     const next = schedules.map((s) => {
       if (s.id !== id) return s;
-      const toggled = (s.daysMask & bit) !== 0 ? s.daysMask & ~bit : s.daysMask | bit;
+      const toggled =
+        (s.daysMask & bit) !== 0 ? s.daysMask & ~bit : s.daysMask | bit;
       return { ...s, daysMask: toggled === 0 ? bit : toggled };
     });
     saveSchedules(next);
@@ -112,17 +156,15 @@ export function SchedulesScreen() {
   };
 
   const handleCreateSchedule = () => {
-    const startMins = parseTimeToMinutes(newStart);
-    const endMins = parseTimeToMinutes(newEnd);
-    if (startMins === null || endMins === null || startMins === endMins) {
-      setFormError('Enter valid 24h times like 09:00 and 17:00.');
+    if (startMinutes === endMinutes) {
+      setFormError('Start and end times cannot be identical.');
       return;
     }
     const created: FocusScheduleRule = {
       id: `sch_${Date.now()}`,
-      label: newLabel.trim() || 'Focus Schedule',
-      startMinutes: startMins,
-      endMinutes: endMins,
+      label: newLabel.trim() || 'Focus Window',
+      startMinutes,
+      endMinutes,
       daysMask: newDaysMask || 127,
       enabled: true,
     };
@@ -142,13 +184,43 @@ export function SchedulesScreen() {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.headerRow}>
-          <View style={styles.headerText}>
-            <Text style={styles.screenTitle}>Schedules</Text>
-            <Text style={styles.screenSub}>
-              Automatically enforce Play Store & alternate browser locks during
-              sleep or deep-work hours.
+        <View style={styles.headerBlock}>
+          <Text style={styles.screenTitle}>Schedules</Text>
+          <Text style={styles.screenSub}>
+            Auto-lock Play Store and alternate browsers during these windows.
+          </Text>
+        </View>
+
+        {/* 24-Hour Day Strip */}
+        <View style={styles.timelineCard}>
+          <View style={styles.timelineHeader}>
+            <Text style={styles.timelineTitle}>TODAY&apos;S 24H COVERAGE</Text>
+            <Text style={styles.timelineSub}>
+              {todaySegments.length > 0
+                ? `${todaySegments.length} active window${todaySegments.length > 1 ? 's' : ''}`
+                : 'No enabled windows today'}
             </Text>
+          </View>
+
+          <View style={styles.timelineTrack}>
+            {todaySegments.map((seg, i) => (
+              <View
+                key={i}
+                style={[
+                  styles.timelineSeg,
+                  { left: `${seg.leftPct}%`, width: `${seg.widthPct}%` },
+                ]}
+              />
+            ))}
+            <View style={[styles.nowMarker, { left: `${nowPct}%` }]} />
+          </View>
+
+          <View style={styles.timelineLabels}>
+            <Text style={styles.tickText}>12a</Text>
+            <Text style={styles.tickText}>6a</Text>
+            <Text style={styles.tickText}>12p</Text>
+            <Text style={styles.tickText}>6p</Text>
+            <Text style={styles.tickText}>12a</Text>
           </View>
         </View>
 
@@ -231,34 +303,54 @@ export function SchedulesScreen() {
         {showAddForm ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>New Schedule</Text>
+
+            <View style={styles.templateRow}>
+              {SCHEDULE_TEMPLATES.map((tpl) => (
+                <Pressable
+                  key={tpl.label}
+                  onPress={() => {
+                    setNewLabel(tpl.label);
+                    setStartMinutes(tpl.start);
+                    setEndMinutes(tpl.end);
+                    setNewDaysMask(tpl.daysMask);
+                    setFormError(null);
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  }}
+                  style={styles.templateChip}
+                >
+                  <Text style={styles.templateText}>{tpl.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+
             <TextInput
               value={newLabel}
               onChangeText={setNewLabel}
-              placeholder="Label (e.g. Evening Study)"
+              placeholder="Schedule name (e.g. Evening Study)"
               placeholderTextColor={M3_COLORS.outline}
               style={styles.input}
             />
+
             <View style={styles.timeRow}>
-              <View style={styles.timeField}>
-                <Text style={styles.fieldLabel}>Start (24h HH:MM)</Text>
-                <TextInput
-                  value={newStart}
-                  onChangeText={setNewStart}
-                  placeholder="22:30"
-                  placeholderTextColor={M3_COLORS.outline}
-                  style={styles.input}
-                />
-              </View>
-              <View style={styles.timeField}>
-                <Text style={styles.fieldLabel}>End (24h HH:MM)</Text>
-                <TextInput
-                  value={newEnd}
-                  onChangeText={setNewEnd}
-                  placeholder="06:30"
-                  placeholderTextColor={M3_COLORS.outline}
-                  style={styles.input}
-                />
-              </View>
+              <Pressable
+                onPress={() => setPickerTarget('start')}
+                style={styles.timeBtn}
+              >
+                <Text style={styles.fieldLabel}>Start Time</Text>
+                <Text style={styles.timeBtnVal}>
+                  {formatMinutes(startMinutes)}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setPickerTarget('end')}
+                style={styles.timeBtn}
+              >
+                <Text style={styles.fieldLabel}>End Time</Text>
+                <Text style={styles.timeBtnVal}>
+                  {formatMinutes(endMinutes)}
+                </Text>
+              </Pressable>
             </View>
 
             <View style={styles.daysRow}>
@@ -322,23 +414,34 @@ export function SchedulesScreen() {
           />
         )}
 
-        {/* Quick Tile Info Card */}
+        {/* Quick Settings Tile Tip */}
         <View style={styles.tipCard}>
-          <MaterialIcons
-            name="bolt"
-            size={22}
-            color={M3_COLORS.primary}
-          />
-          <View style={styles.headerText}>
-            <Text style={styles.tipTitle}>Android Quick Settings Tile</Text>
+          <MaterialIcons name="bolt" size={20} color={M3_COLORS.primary} />
+          <View style={styles.tipTextWrap}>
+            <Text style={styles.tipTitle}>Quick Settings Tile</Text>
             <Text style={styles.tipBody}>
-              Swipe down your notification shade twice, tap the pencil icon, and
-              drag "Sober Focus" into your tiles for 1-tap 25-minute focus
-              sessions from anywhere.
+              Add &quot;Sober Focus&quot; from Android&apos;s Quick Settings edit
+              menu for 1-tap 25-minute sessions from the shade.
             </Text>
           </View>
         </View>
       </ScrollView>
+
+      <TimePickerModal
+        visible={pickerTarget !== null}
+        title={pickerTarget === 'start' ? 'Start Time' : 'End Time'}
+        initialMinutes={pickerTarget === 'start' ? startMinutes : endMinutes}
+        onCancel={() => setPickerTarget(null)}
+        onConfirm={(mins) => {
+          if (pickerTarget === 'start') {
+            setStartMinutes(mins);
+          } else {
+            setEndMinutes(mins);
+          }
+          setFormError(null);
+          setPickerTarget(null);
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -356,23 +459,70 @@ const styles = StyleSheet.create({
     paddingBottom: 36,
     gap: 14,
   },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  headerText: {
-    flex: 1,
+  headerBlock: {
     gap: 4,
   },
   screenTitle: {
     color: M3_COLORS.onSurface,
     fontSize: 26,
     fontWeight: '700',
+    letterSpacing: -0.4,
   },
   screenSub: {
     color: M3_COLORS.onSurfaceVariant,
     fontSize: 13,
     lineHeight: 19,
+  },
+  timelineCard: {
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderRadius: M3_SHAPE.large,
+    padding: 16,
+    gap: 10,
+  },
+  timelineHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  timelineTitle: {
+    color: M3_COLORS.outline,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+  },
+  timelineSub: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  timelineTrack: {
+    height: 18,
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.full,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  timelineSeg: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    backgroundColor: M3_COLORS.primaryContainer,
+  },
+  nowMarker: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 2,
+    backgroundColor: M3_COLORS.primary,
+  },
+  timelineLabels: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  tickText: {
+    color: M3_COLORS.outline,
+    fontSize: 10,
+    fontVariant: ['tabular-nums'],
   },
   card: {
     backgroundColor: M3_COLORS.surfaceContainer,
@@ -382,6 +532,8 @@ const styles = StyleSheet.create({
   },
   cardActive: {
     backgroundColor: M3_COLORS.surfaceContainerHigh,
+    borderWidth: 1,
+    borderColor: 'rgba(168, 199, 250, 0.25)',
   },
   cardTop: {
     flexDirection: 'row',
@@ -455,6 +607,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  templateRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  templateChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.surface,
+  },
+  templateText: {
+    color: M3_COLORS.primary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
   input: {
     minHeight: 48,
     backgroundColor: M3_COLORS.surface,
@@ -467,14 +635,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 10,
   },
-  timeField: {
+  timeBtn: {
     flex: 1,
-    gap: 6,
+    backgroundColor: M3_COLORS.surface,
+    borderRadius: M3_SHAPE.medium,
+    padding: 12,
+    gap: 3,
   },
   fieldLabel: {
     color: M3_COLORS.onSurfaceVariant,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
+  },
+  timeBtnVal: {
+    color: M3_COLORS.primary,
+    fontSize: 17,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   flexBtn: {
     flex: 1,
@@ -491,6 +668,10 @@ const styles = StyleSheet.create({
     gap: 12,
     alignItems: 'flex-start',
   },
+  tipTextWrap: {
+    flex: 1,
+    gap: 3,
+  },
   tipTitle: {
     color: M3_COLORS.onSurface,
     fontSize: 14,
@@ -499,6 +680,6 @@ const styles = StyleSheet.create({
   tipBody: {
     color: M3_COLORS.onSurfaceVariant,
     fontSize: 12,
-    lineHeight: 18,
+    lineHeight: 17,
   },
 });

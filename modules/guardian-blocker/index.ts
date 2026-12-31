@@ -26,7 +26,8 @@ export type PermissionGateType =
   | 'battery'
   | 'appInfo'
   | 'deviceAdmin'
-  | 'samsungBattery';
+  | 'samsungBattery'
+  | 'notifications';
 
 export interface InstalledAppInfo {
   label: string;
@@ -41,6 +42,7 @@ export interface PermissionStatuses {
   usageStats: boolean;
   batteryUnrestricted: boolean;
   deviceAdmin: boolean;
+  notifications: boolean;
 }
 
 export interface InterceptEvent {
@@ -74,6 +76,7 @@ interface GuardianBlockerNativeModule {
   getUnlocksToday(): number;
   getFocusEndEpochMs(): number;
   getLastServiceHeartbeatMs(): number;
+  previewOverlay(modeOverride: FrictionMode | null): boolean;
 }
 
 const nativeModule =
@@ -133,6 +136,7 @@ export function getPermissionStatuses(): PermissionStatuses {
       usageStats: false,
       batteryUnrestricted: false,
       deviceAdmin: false,
+      notifications: false,
     };
   }
   return nativeModule.getPermissionStatuses();
@@ -176,4 +180,9 @@ export function getFocusEndEpochMs(): number {
 export function getLastServiceHeartbeatMs(): number {
   if (!nativeModule) return 0;
   return nativeModule.getLastServiceHeartbeatMs();
+}
+
+export function previewOverlay(modeOverride?: FrictionMode): boolean {
+  if (!nativeModule) return false;
+  return nativeModule.previewOverlay(modeOverride ?? null);
 }

@@ -27,6 +27,10 @@ class GuardianBlockerModule : Module() {
   @Volatile
   private var cachedAppsAtMs: Long = 0L
 
+  private val previewManager: OverlayManager by lazy {
+    OverlayManager(context.applicationContext) {}
+  }
+
   companion object {
     private const val APPS_CACHE_TTL_MS = 5L * 60L * 1000L
   }
@@ -122,8 +126,17 @@ class GuardianBlockerModule : Module() {
         "overlay" to Settings.canDrawOverlays(context),
         "usageStats" to isUsageStatsGranted(),
         "batteryUnrestricted" to isBatteryUnrestricted(),
-        "deviceAdmin" to isDeviceAdminActive()
+        "deviceAdmin" to isDeviceAdminActive(),
+        "notifications" to FocusNotificationManager.areNotificationsAllowed(context)
       )
+    }
+
+    Function("previewOverlay") { modeOverride: String? ->
+      if (!Settings.canDrawOverlays(context)) {
+        return@Function false
+      }
+      previewManager.showPreview(modeOverride)
+      true
     }
 
     Function("openPermissionSettings") { type: String ->
@@ -236,6 +249,13 @@ class GuardianBlockerModule : Module() {
       "usageStats" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, pkgUri)
       "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
       "appInfo" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+      "notifications" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+          putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+      }
       "deviceAdmin" -> Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
         putExtra(
           DevicePolicyManager.EXTRA_DEVICE_ADMIN,

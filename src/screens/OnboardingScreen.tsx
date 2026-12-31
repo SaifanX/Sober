@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AppState,
+  PermissionsAndroid,
+  Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -26,6 +29,7 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
   const [statuses, setStatuses] = useState<PermissionStatuses>(() =>
     getPermissionStatuses()
   );
+  const [showRestrictedHelp, setShowRestrictedHelp] = useState(false);
 
   const refreshStatuses = useCallback(() => {
     setStatuses(getPermissionStatuses());
@@ -41,15 +45,29 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
     return () => sub.remove();
   }, [refreshStatuses]);
 
-  const coreReady = statuses.accessibility && statuses.overlay;
+  const coreDone =
+    (statuses.accessibility ? 1 : 0) + (statuses.overlay ? 1 : 0);
+  const coreReady = coreDone === 2;
   const serviceKilledByOs =
     statuses.accessibilityConfigured && !statuses.accessibilityAlive;
-  const completedCount = [
-    statuses.accessibility,
-    statuses.overlay,
-    statuses.usageStats,
-    statuses.batteryUnrestricted,
-  ].filter(Boolean).length;
+
+  const handleRequestNotifications = async () => {
+    if (Platform.OS === 'android' && Platform.Version >= 33) {
+      try {
+        const res = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+        );
+        if (res === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
+          openPermissionSettings('notifications');
+        }
+      } catch {
+        openPermissionSettings('notifications');
+      }
+    } else {
+      openPermissionSettings('notifications');
+    }
+    refreshStatuses();
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -62,28 +80,34 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
           <View style={styles.iconCircle}>
             <MaterialIcons
               name="verified-user"
-              size={24}
+              size={22}
               color={M3_COLORS.onPrimaryContainer}
             />
           </View>
           <View style={styles.topTextWrap}>
-            <Text style={styles.title}>Shield Permissions</Text>
+            <Text style={styles.title}>Shield Setup</Text>
             <Text style={styles.subtitle}>
-              {completedCount} of 4 enabled · Core shield requires 2
+              {coreDone}/2 core permissions active
             </Text>
           </View>
+          <Pressable onPress={refreshStatuses} style={styles.refreshBtn}>
+            <MaterialIcons
+              name="refresh"
+              size={20}
+              color={M3_COLORS.onSurfaceVariant}
+            />
+          </Pressable>
         </View>
 
         {!isNativeBlockerAvailable ? (
           <View style={styles.infoBanner}>
             <MaterialIcons
               name="info-outline"
-              size={20}
+              size={18}
               color={M3_COLORS.onTertiaryContainer}
             />
             <Text style={styles.infoBannerText}>
-              Native blocker module requires the Android APK build (not Expo Go).
-              You can still explore the app and configure rules now.
+              Native blocking requires the Android APK build (not Expo Go).
             </Text>
           </View>
         ) : null}
@@ -92,43 +116,59 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
           <View style={styles.infoBanner}>
             <MaterialIcons
               name="warning-amber"
-              size={20}
+              size={18}
               color={M3_COLORS.onTertiaryContainer}
             />
             <Text style={styles.infoBannerText}>
-              Accessibility is toggled on in Settings, but Android killed the
-              background service. Toggle Sober off and back on inside
-              Accessibility Settings to restart it.
+              Android stopped Sober&apos;s background service. Toggle Sober off
+              and back on inside Accessibility Settings to restart it.
             </Text>
           </View>
         ) : null}
 
-        <Text style={styles.groupHeading}>Required for app blocking</Text>
+        <Text style={styles.groupHeading}>STEP 1 · CORE SHIELD</Text>
 
-        {/* 1. Accessibility Service */}
+        {/* 01 Accessibility */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
+            <Text style={styles.stepNum}>01</Text>
             <Text style={styles.cardTitle}>Accessibility Service</Text>
             <StatusChip
               granted={statuses.accessibility}
-              labelOverride={serviceKilledByOs ? 'Killed by OS' : undefined}
+              labelOverride={serviceKilledByOs ? 'Restart' : undefined}
             />
           </View>
           <Text style={styles.cardBody}>
-            Detects when a blocked app, Reel/Short, or URL opens so Sober can
-            show the lock overlay immediately.
+            Watches foreground apps & Reels/Shorts so Sober locks distractions in
+            0ms.
           </Text>
 
-          <View style={styles.helperCard}>
-            <Text style={styles.helperTitle}>
-              Android 13+ Restricted Settings Tip
+          <Pressable
+            onPress={() => setShowRestrictedHelp((v) => !v)}
+            style={styles.helpToggle}
+          >
+            <Text style={styles.helpToggleText}>
+              {showRestrictedHelp
+                ? 'Hide Android 13+ steps'
+                : 'Greyed out? How to unlock Restricted Settings'}
             </Text>
-            <Text style={styles.helperText}>
-              If Sober is greyed out: tap it once, dismiss the Restricted setting
-              dialog, tap App Info below, open the top-right ⋮ menu, choose
-              "Allow restricted settings", then come back and enable Sober.
-            </Text>
-          </View>
+            <MaterialIcons
+              name={showRestrictedHelp ? 'expand-less' : 'expand-more'}
+              size={18}
+              color={M3_COLORS.primary}
+            />
+          </Pressable>
+
+          {showRestrictedHelp ? (
+            <View style={styles.helperCard}>
+              <Text style={styles.helperText}>
+                1. Tap Sober in Accessibility and dismiss the Restricted popup.
+                {'\n'}2. Tap App Info below → top-right ⋮ menu → Allow
+                restricted settings.{'\n'}3. Return to Accessibility and switch
+                Sober on.
+              </Text>
+            </View>
+          ) : null}
 
           <View style={styles.btnRow}>
             <TactileButton
@@ -154,15 +194,16 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
           </View>
         </View>
 
-        {/* 2. Display Over Apps */}
+        {/* 02 Display Over Apps */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>Display Over Other Apps</Text>
+            <Text style={styles.stepNum}>02</Text>
+            <Text style={styles.cardTitle}>Display Over Apps</Text>
             <StatusChip granted={statuses.overlay} />
           </View>
           <Text style={styles.cardBody}>
-            Lets Sober draw the lock screen cleanly on top of blocked apps
-            without losing your session.
+            Draws Sober&apos;s lock card and Reels/Shorts tab shield directly on
+            screen.
           </Text>
           <TactileButton
             label={statuses.overlay ? 'Granted' : 'Allow Overlay'}
@@ -172,126 +213,123 @@ export function OnboardingScreen({ onDone }: OnboardingScreenProps) {
           />
         </View>
 
-        <Text style={styles.groupHeading}>Recommended for reliability</Text>
+        <Text style={styles.groupHeading}>STEP 2 · RELIABILITY & EXTRAS</Text>
 
-        {/* 3. Unrestricted Battery + Samsung unused-permissions tip */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>Unrestricted Battery</Text>
-            <StatusChip granted={statuses.batteryUnrestricted} optional />
-          </View>
-          <Text style={styles.cardBody}>
-            Keeps Android from putting Sober to sleep. On Samsung One UI, also
-            open App Info and turn OFF "Remove permissions if app is unused" /
-            "Pause app activity if unused", and add Sober to "Never sleeping
-            apps".
-          </Text>
-          <View style={styles.btnRow}>
-            <TactileButton
-              label={
-                statuses.batteryUnrestricted
-                  ? 'Unrestricted'
-                  : 'Allow Battery'
-              }
-              variant={statuses.batteryUnrestricted ? 'tonal' : 'outlined'}
-              icon="battery-charging-full"
-              onPress={() => openPermissionSettings('battery')}
-              style={styles.flexBtn}
-            />
-            <TactileButton
-              label="Samsung Care"
-              variant="outlined"
-              onPress={() => openPermissionSettings('samsungBattery')}
-              style={styles.flexBtn}
-            />
-          </View>
-        </View>
-
-        {/* 4. Usage Access */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>Usage Access</Text>
-            <StatusChip granted={statuses.usageStats} optional />
-          </View>
-          <Text style={styles.cardBody}>
-            Enables daily per-app time limits (e.g. 15m/day) and screen-time
-            readouts in Blocklist.
-          </Text>
-          <TactileButton
-            label={statuses.usageStats ? 'Granted' : 'Open Usage Access'}
-            variant={statuses.usageStats ? 'tonal' : 'outlined'}
-            icon="query-stats"
+        {/* Compact Optional Checklist Card */}
+        <View style={styles.optionalCard}>
+          <OptionalRow
+            title="Unrestricted Battery"
+            sub="Prevents OS sleep (Samsung: also disable unused-app pause)"
+            granted={statuses.batteryUnrestricted}
+            actionLabel="Allow"
+            onPress={() => openPermissionSettings('battery')}
+            secondaryActionLabel="Samsung"
+            onSecondaryPress={() => openPermissionSettings('samsungBattery')}
+          />
+          <OptionalRow
+            title="Usage Access"
+            sub="Powers per-app daily time budgets (e.g. 15m/day)"
+            granted={statuses.usageStats}
+            actionLabel="Allow"
             onPress={() => openPermissionSettings('usageStats')}
           />
-        </View>
-
-        {/* 5. Optional Uninstall Lock (Device Admin) */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>OS Uninstall Lock</Text>
-            <StatusChip granted={statuses.deviceAdmin} optional />
-          </View>
-          <Text style={styles.cardBody}>
-            Optional Android Device Admin protection so Sober cannot be
-            uninstalled quickly from your launcher while Strict Mode is active.
-          </Text>
-          <TactileButton
-            label={
-              statuses.deviceAdmin ? 'Device Admin Active' : 'Enable Uninstall Lock'
-            }
-            variant={statuses.deviceAdmin ? 'tonal' : 'outlined'}
-            icon="admin-panel-settings"
+          <OptionalRow
+            title="Live Focus Notification"
+            sub="Quiet countdown indicator while a session is running"
+            granted={statuses.notifications}
+            actionLabel="Allow"
+            onPress={() => void handleRequestNotifications()}
+          />
+          <OptionalRow
+            title="OS Uninstall Lock"
+            sub="Device Admin guard against impulse uninstalls"
+            granted={statuses.deviceAdmin}
+            actionLabel="Enable"
             onPress={() => openPermissionSettings('deviceAdmin')}
-          />
-        </View>
-
-        <View style={styles.bottomActions}>
-          <TactileButton
-            label="Refresh Status"
-            variant="tonal"
-            icon="refresh"
-            onPress={() => {
-              refreshStatuses();
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            }}
-          />
-          <TactileButton
-            label={coreReady ? 'Continue to Sober' : 'Skip for Now'}
-            variant={coreReady ? 'filled' : 'text'}
-            icon={coreReady ? 'arrow-forward' : undefined}
-            onPress={() => {
-              if (coreReady) {
-                void Haptics.notificationAsync(
-                  Haptics.NotificationFeedbackType.Success
-                );
-              }
-              onDone();
-            }}
+            isLast
           />
         </View>
       </ScrollView>
+
+      {/* Sticky Footer Action */}
+      <View style={styles.footer}>
+        <TactileButton
+          label={coreReady ? 'Enter Sober' : 'Skip Setup for Now'}
+          variant={coreReady ? 'filled' : 'tonal'}
+          icon={coreReady ? 'arrow-forward' : undefined}
+          onPress={() => {
+            if (coreReady) {
+              void Haptics.notificationAsync(
+                Haptics.NotificationFeedbackType.Success
+              );
+            }
+            onDone();
+          }}
+        />
+      </View>
     </SafeAreaView>
+  );
+}
+
+function OptionalRow({
+  title,
+  sub,
+  granted,
+  actionLabel,
+  onPress,
+  secondaryActionLabel,
+  onSecondaryPress,
+  isLast = false,
+}: {
+  title: string;
+  sub: string;
+  granted: boolean;
+  actionLabel: string;
+  onPress: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryPress?: () => void;
+  isLast?: boolean;
+}) {
+  return (
+    <View style={[styles.optRow, isLast && styles.optRowLast]}>
+      <View style={styles.optTextWrap}>
+        <Text style={styles.optTitle}>{title}</Text>
+        <Text style={styles.optSub}>{sub}</Text>
+      </View>
+
+      <View style={styles.optActions}>
+        {secondaryActionLabel && onSecondaryPress ? (
+          <Pressable onPress={onSecondaryPress} style={styles.miniBtn}>
+            <Text style={styles.miniBtnText}>{secondaryActionLabel}</Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          onPress={onPress}
+          style={[styles.miniBtn, granted && styles.miniBtnGranted]}
+        >
+          <Text
+            style={[styles.miniBtnText, granted && styles.miniBtnTextGranted]}
+          >
+            {granted ? 'Active' : actionLabel}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }
 
 function StatusChip({
   granted,
-  optional = false,
   labelOverride,
 }: {
   granted: boolean;
-  optional?: boolean;
   labelOverride?: string;
 }) {
   return (
     <View
       style={[
         styles.chip,
-        granted
-          ? styles.chipGranted
-          : optional
-            ? styles.chipOptional
-            : styles.chipMissing,
+        granted ? styles.chipGranted : styles.chipMissing,
       ]}
     >
       <Text
@@ -300,13 +338,11 @@ function StatusChip({
           {
             color: granted
               ? M3_COLORS.onSuccessContainer
-              : optional
-                ? M3_COLORS.onSurfaceVariant
-                : M3_COLORS.onTertiaryContainer,
+              : M3_COLORS.onTertiaryContainer,
           },
         ]}
       >
-        {labelOverride ?? (granted ? 'Active' : optional ? 'Optional' : 'Required')}
+        {labelOverride ?? (granted ? 'Active' : 'Required')}
       </Text>
     </View>
   );
@@ -322,18 +358,17 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
-    paddingBottom: 40,
+    paddingBottom: 24,
     gap: 14,
   },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    marginBottom: 4,
+    gap: 12,
   },
   iconCircle: {
-    width: 48,
-    height: 48,
+    width: 44,
+    height: 44,
     borderRadius: M3_SHAPE.full,
     backgroundColor: M3_COLORS.primaryContainer,
     alignItems: 'center',
@@ -344,34 +379,42 @@ const styles = StyleSheet.create({
   },
   title: {
     color: M3_COLORS.onSurface,
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '700',
   },
   subtitle: {
     color: M3_COLORS.onSurfaceVariant,
     fontSize: 13,
-    marginTop: 2,
+  },
+  refreshBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.surfaceContainerHigh,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   infoBanner: {
     backgroundColor: M3_COLORS.tertiaryContainer,
     borderRadius: M3_SHAPE.medium,
-    padding: 14,
+    padding: 12,
     flexDirection: 'row',
     gap: 10,
-    alignItems: 'flex-start',
+    alignItems: 'center',
   },
   infoBannerText: {
     flex: 1,
     color: M3_COLORS.onTertiaryContainer,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 12,
+    lineHeight: 17,
   },
   groupHeading: {
-    color: M3_COLORS.primary,
-    fontSize: 13,
+    color: M3_COLORS.outline,
+    fontSize: 11,
     fontWeight: '700',
-    marginTop: 6,
-    marginLeft: 4,
+    letterSpacing: 0.7,
+    marginTop: 4,
+    marginLeft: 2,
   },
   card: {
     backgroundColor: M3_COLORS.surfaceContainer,
@@ -381,9 +424,14 @@ const styles = StyleSheet.create({
   },
   cardHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
     gap: 8,
+  },
+  stepNum: {
+    color: M3_COLORS.primary,
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   cardTitle: {
     color: M3_COLORS.onSurface,
@@ -393,43 +441,45 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: M3_SHAPE.full,
   },
   chipGranted: {
     backgroundColor: M3_COLORS.successContainer,
   },
-  chipOptional: {
-    backgroundColor: M3_COLORS.surfaceContainerHigh,
-  },
   chipMissing: {
     backgroundColor: M3_COLORS.tertiaryContainer,
   },
   chipText: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 11,
+    fontWeight: '700',
   },
   cardBody: {
     color: M3_COLORS.onSurfaceVariant,
     fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 18,
+  },
+  helpToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  helpToggleText: {
+    color: M3_COLORS.primary,
+    fontSize: 12,
+    fontWeight: '600',
   },
   helperCard: {
     backgroundColor: M3_COLORS.surface,
     borderRadius: M3_SHAPE.medium,
     padding: 12,
-    gap: 4,
-  },
-  helperTitle: {
-    color: M3_COLORS.primary,
-    fontSize: 12,
-    fontWeight: '600',
   },
   helperText: {
     color: M3_COLORS.onSurfaceVariant,
     fontSize: 12,
-    lineHeight: 17,
+    lineHeight: 18,
   },
   btnRow: {
     flexDirection: 'row',
@@ -438,8 +488,67 @@ const styles = StyleSheet.create({
   flexBtn: {
     flex: 1,
   },
-  bottomActions: {
+  optionalCard: {
+    backgroundColor: M3_COLORS.surfaceContainer,
+    borderRadius: M3_SHAPE.large,
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+  },
+  optRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
-    marginTop: 8,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: M3_COLORS.outlineVariant,
+  },
+  optRowLast: {
+    borderBottomWidth: 0,
+  },
+  optTextWrap: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  optTitle: {
+    color: M3_COLORS.onSurface,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  optSub: {
+    color: M3_COLORS.onSurfaceVariant,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  optActions: {
+    flexDirection: 'row',
+    gap: 6,
+    flexShrink: 0,
+  },
+  miniBtn: {
+    minHeight: 34,
+    paddingHorizontal: 12,
+    borderRadius: M3_SHAPE.full,
+    backgroundColor: M3_COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  miniBtnGranted: {
+    backgroundColor: M3_COLORS.successContainer,
+  },
+  miniBtnText: {
+    color: M3_COLORS.primary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  miniBtnTextGranted: {
+    color: M3_COLORS.onSuccessContainer,
+  },
+  footer: {
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    backgroundColor: M3_COLORS.background,
+    borderTopWidth: 1,
+    borderTopColor: M3_COLORS.surfaceContainer,
   },
 });
